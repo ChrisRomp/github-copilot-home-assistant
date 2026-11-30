@@ -48,6 +48,10 @@ Run the last command as an attached, task-owned background process using the
 available process tool. Record its ID and verify an HTTP response at
 `http://127.0.0.1:18123/` before opening the browser. Choose a free port; never
 stop an unrelated service to take its port. The helper binds HTTP to loopback.
+Keep those settings if HA prompts to confirm a new HTTP configuration. If HA
+starts in recovery mode because `hass_frontend` is missing, install the exact
+requirements from the installed HA `frontend/manifest.json` and any missing
+component manifests before restarting the fixture.
 
 Complete local onboarding with disposable sample details. Open
 **Settings > Devices & services > GitHub Copilot > Configure** (or the matching
@@ -59,6 +63,23 @@ them. These are **example selections, not product defaults**. Adjust the
 disposable entry through the real UI for the requested screenshot. Model names
 are illustrative, not evidence of availability for a real account.
 
+### Optional MCP example
+
+Capture the baseline before registering a server: no MCP fields should appear.
+For the MCP detail, run the [Household Notes server](scripts/household_notes.py)
+in a second task-owned process:
+
+```sh
+"$VENV/bin/python" .github/skills/ha-docs-screenshots/scripts/household_notes.py --port 18765
+```
+
+In the disposable HA instance, add **Model Context Protocol Client**, using
+`http://127.0.0.1:18765/mcp` (adjust for the port you chose). Reopen Copilot's
+options. Select **Household Notes** only under **MCP servers available to
+Copilot**. Leave write access unchecked, other users off, and MCP satellites
+empty. The server holds one synthetic note in memory; it is not an HA editor.
+Stop this process along with the fixture when finished.
+
 ## Capture the intended state
 
 Load the available browser automation skill, such as `playwright-cli`. Use a
@@ -68,6 +89,10 @@ snapshots/logs to the disposable workspace rather than the repository.
 Use browser snapshots to navigate. Wait for fields, translations, and selections
 to finish rendering. In particular:
 
+- Open **both model dropdowns** and check the sample choices, then close them.
+  HA can render short lists as radio buttons; keep at least six distinct
+  fixture models. Reject any capture with model radios rather than changing
+  the production selectors.
 - Keep selected endpoints and global allow-all consistent with the example
   being explained. Use registered entities, not fabricated UI chips.
 - Close dropdowns, clear text selection, and remove input focus by clicking a

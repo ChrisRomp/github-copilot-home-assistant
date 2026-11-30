@@ -100,11 +100,12 @@ Keep tokens private and out of screenshots, issue reports, and chat messages.
 After authentication, the **Configure GitHub Copilot** dialog lets you choose
 how the conversation agent and AI Task entity behave.
 
-![The configuration dialog with separate model selectors, a 180-second AI Task timeout, device control enabled, the bedroom satellite selected for history, allow-all disabled, shared memory and administrator tools enabled, and empty Additional instructions.](images/setup/configure-integration.png)
+![GitHub Copilot options with separate conversation and AI Task model dropdowns, a 180-second task timeout, access settings, Additional instructions, and Submit.](images/setup/configure-integration.png)
 
-The models and bedroom satellite are examples; model availability depends on
-your Copilot account, and satellites must be registered in Home Assistant. The
-screenshot shows device control, history access for one satellite, shared
+This Home Assistant 2026.11 example uses an illustrative model list and a
+registered bedroom satellite, with no MCP server configured. Your model list
+comes from your Copilot account. The screenshot shows device control,
+history access for one satellite, shared
 memory, and administrator tools enabled; **Allow history from all Assist
 satellites** is off. These optional capabilities are **off or empty by default**.
 Administrator tools require Home Assistant 2026.11 or newer.
@@ -118,12 +119,22 @@ Administrator tools require Home Assistant 2026.11 or newer.
 | **Allow Home Assistant administrator tools** | On HA 2026.11 or newer, allows administrator-authenticated conversations and data tasks to access logs, history and configuration, and perform administrative actions. Access is not restricted to Assist-exposed entities. It is **off by default**. |
 | **Assist satellites allowed to read history** | Lets selected, registered satellite endpoints make read-only history requests for currently Assist-exposed entities when no Home Assistant user is linked. The endpoint does not identify the speaker; anyone or any integration able to use it can ask about that history. It is **empty by default**. |
 | **Allow history from all Assist satellites** | Extends the same read-only access to all current and future satellite endpoints. Use only if every endpoint is trusted; it is **off by default**. |
-| **MCP servers available to Copilot** | Shown when at least one server is set up with Home Assistant's [Model Context Protocol](https://www.home-assistant.io/integrations/mcp/) integration. Lets Home Assistant administrators use the server's read-only tools in conversations and AI Tasks. The tools are not limited to Assist-exposed entities. It is **empty by default**. |
+| **MCP servers available to Copilot** | Lets Home Assistant administrators use the selected servers' read-only tools in conversations and data tasks. The tools are not limited to Assist-exposed entities. It is **empty by default**. |
 | **MCP servers allowed to use write tools** | Also provides tools that a selected server does not mark as read-only. These tools can change data on the remote service. It is **empty by default**. |
 | **Allow other signed-in users to use MCP tools** | Lets signed-in users who are not administrators use the selected servers. It is **off by default**. |
 | **Assist satellites allowed to use MCP tools** | Lets requests without a signed-in user from these registered satellites use the selected servers, including any write tools you allow. This trusts the endpoint, not the speaker. AI Tasks without a signed-in user never get MCP tools. It is **empty by default**. |
 | **Enable shared memory** | **Off by default.** Automatically remembers durable household facts for all callers of this entry's conversation agent. Stored in Home Assistant; not private per-user. Independent of device/admin tools; AI Tasks never receive memory. |
 | **Additional instructions** | Instructions for conversations only, such as "Keep replies brief and use Celsius." AI Tasks use the instructions supplied by each action. |
+
+The four MCP settings appear when Home Assistant's
+[Model Context Protocol integration](https://www.home-assistant.io/integrations/mcp/)
+has registered a server, or when Copilot has a saved server selection. The
+2026.11 example below shows a disposable **Household Notes** server selected
+for read-only tools. Write access, other signed-in users, and voice satellites
+are not enabled. For servers that can edit Home Assistant configuration, see
+[remote MCP tools](usage.md#remote-mcp-tools).
+
+![MCP options with Household Notes selected for Copilot but not for write tools, other signed-in users switched off, and no allowed satellites.](images/setup/configure-mcp.png)
 
 For camera or image analysis, choose an AI Task model with vision support.
 Supported image formats and the number of images per request vary by model.

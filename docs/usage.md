@@ -122,7 +122,6 @@ calendar, or search service. To let Copilot use a server's tools:
 4. Optional: select the server in **MCP servers allowed to use write tools**.
    A server must also be selected in step 3; otherwise its write permission is
    not saved.
-
 5. Optional: turn on **Allow other signed-in users to use MCP tools**, or select
    voice satellites in **Assist satellites allowed to use MCP tools**.
 
@@ -131,6 +130,14 @@ LLM API settings for them. MCP tools are **not limited to Assist-exposed
 entities**. A server can reach anything that it is set up to reach, so read the
 server's own setup and security documentation, for example
 [ha-mcp](https://github.com/homeassistant-ai/ha-mcp), before you select it.
+
+**Editing automations, scripts, and helpers:** Copilot can draft YAML without
+an editing tool. A YAML reply does not save anything in Home Assistant.
+For requests like "Change my porch-light automation to run at sunset" or
+"Create a template helper that sums these two sensors," choose a server that
+provides that specific editing tool. The server's credentials must permit the change,
+you must grant it write access in Copilot, and the caller must be allowed to
+use it. MCP connects those tools; it does not supply an editor of its own.
 
 Who can use the selected servers:
 
@@ -159,19 +166,18 @@ If you remove a server from the Model Context Protocol integration and add it
 again, select it again in the GitHub Copilot settings. Its earlier permissions
 do not apply to the new entry.
 
-If a call to a write tool fails, the action may still have completed on the
-remote service. Copilot is told to check the result before it repeats the
-action.
+If a write fails, or a conversation times out after sending it, the remote
+service may already have applied the change. Check the automation, script,
+helper, or other target before asking Copilot to try again.
 A server's tool list can change while Home Assistant runs; each new request uses
 the current list.
 
-A server with many tools, such as ha-mcp, does not make every request larger.
-When the selected servers provide more than 16 tools, Copilot first searches for
-the tools it needs and loads only those. This can add one short step to a
-request. Smaller servers are loaded in full. Tools with very large parameter
-definitions are skipped, and a warning is logged. Up to 512 MCP tools are
-supported. Tool results larger than 16 KB are cut short and marked as
-incomplete.
+If a request has more than 16 MCP tools or their combined definitions exceed
+32,000 bytes, Copilot searches for the tools it needs rather than loading all
+their definitions up front. Tools with oversized parameter definitions are
+skipped. If a server repeats a tool name, all copies it lists under that name are skipped
+rather than guessing which to call. Up to 512 MCP tools are supported. Tool
+results larger than 16 KB are cut short and marked as incomplete.
 
 Tool descriptions and results come from the remote server. Copilot is told to
 treat them as untrusted data, not as instructions, but this cannot remove all
@@ -264,6 +270,10 @@ confirmation step is added. A task may have completed device actions before
 timing out or returning an error, so failed requests are not automatically
 repeated.
 
+Data tasks can also use [remote MCP tools](#remote-mcp-tools) under the
+same signed-in user rules as conversations. An automation that runs a task
+without a signed-in user gets no MCP tools, even if a voice satellite has access.
+
 At most two requests run per entry, with at most one AI Task at a time, so tasks
 cannot occupy both conversation slots. If tasks overlap, you may get a busy
 error. Use HA's queued automation/script mode when tasks should wait their turn.
@@ -296,8 +306,9 @@ response_variable: driveway
 
 Use your camera's actual entity ID. Image analysis works even when tool access
 is disabled; those settings control tools, not attachments you supply.
-Image contents can contain prompt-injection instructions. Keep both
-tool options off for tasks that should not access or modify Home Assistant.
+Images can contain text that tries to direct the model. For analysis without
+tool access, turn off both device control and administrator tools and leave
+**MCP servers available to Copilot** empty on the entry used for the task.
 
 Large or numerous images may be rejected to protect your Home Assistant device,
 even when the model itself accepts them. Start with a **720p or 1080p JPEG
@@ -413,6 +424,10 @@ On Home Assistant 2026.11 or newer, updates appear under **Settings > Updates**.
 On 2026.10, use HACS to update. Restart Home Assistant after updating an
 already-loaded integration.
 
+Updating does not select any [MCP servers](#remote-mcp-tools) or grant write,
+non-administrator, or satellite access. To use a server you already have in
+Home Assistant, select it explicitly in GitHub Copilot's settings.
+
 Version 0.5.0 adds [shared conversation memory](#shared-memory). It remains
 disabled for existing entries unless **Enable shared memory** is turned on in
 the integration's options. Existing conversation, AI Task, and tool settings
@@ -445,6 +460,20 @@ an older generated entity ID, open the entity's settings in HA and review any
 Assist pipelines, scripts, or automations that reference it.
 
 ## Troubleshooting
+
+### Missing MCP tools or edits that did not appear
+
+If **Configure** shows no MCP fields, first set up a server in Home Assistant's
+**Model Context Protocol Client** integration. The fields appear when a server is
+registered or a saved selection remains. If a saved server is unavailable,
+check its connection and reauthenticate it in Home Assistant if prompted.
+If you removed and re-added it, select the new entry in Copilot.
+
+If an administrator can use a tool but another caller cannot, check the
+[caller and write permissions](#remote-mcp-tools). If only one edit is
+missing, check that the server actually offers that write tool and that it
+was not skipped. If the edit was sent but failed or timed out, check the
+target before retrying; failure does not undo a change.
 
 ### GitHub sign-in errors
 
