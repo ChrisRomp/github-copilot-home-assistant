@@ -92,7 +92,9 @@ administrators use tools from servers that you set up with Home Assistant's
 integration. These tools are not limited to Assist-exposed entities. Separate
 options, off by default, allow other signed-in users and selected voice
 satellites. Only tools that the server marks as read-only are used, unless you
-also select the server under **MCP servers allowed to use write tools**. See
+also select the server under **MCP servers allowed to use write tools**.
+With a server that provides the corresponding write tools and has permission
+in Home Assistant, Copilot can edit automations, scripts, or template helpers. See
 [remote MCP tools](docs/usage.md#remote-mcp-tools).
 
 An AI Task entity is created alongside the conversation entity without another

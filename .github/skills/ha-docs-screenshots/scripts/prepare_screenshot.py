@@ -18,6 +18,10 @@ from .const import DOMAIN
 MODELS = [
     SimpleNamespace(id="gpt-6-luna", name="GPT-6 Luna"),
     SimpleNamespace(id="claude-sonnet-5.5", name="Claude Sonnet 5.5"),
+    SimpleNamespace(id="claude-haiku-5.5", name="Claude Haiku 5.5"),
+    SimpleNamespace(id="claude-opus-5.5", name="Claude Opus 5.5"),
+    SimpleNamespace(id="gpt-6-sol", name="GPT-6 Sol"),
+    SimpleNamespace(id="gpt-6-astra", name="GPT-6 Astra"),
 ]
 
 
