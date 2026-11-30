@@ -4979,3 +4979,26 @@ def test_normalized_mcp_result_still_fits_the_budget(setup):
 
     assert len(json.dumps(result).encode()) <= MCP_MAX_RESULT_BYTES
     assert result["status"] == "incomplete"
+
+
+@pytest.mark.parametrize("write_grant", [False, True])
+async def test_duplicate_mcp_tool_names_are_skipped(setup, monkeypatch, write_grant):
+    # A write-labelled copy comes first, so HA would dispatch to it by name.
+    notes = mcp_api(
+        tools=[
+            mcp_tool("x", read_only=False),
+            mcp_tool("x", read_only=True),
+            mcp_tool("other", read_only=True),
+        ]
+    )
+    register_apis(setup, monkeypatch, notes)
+    select_mcp(setup, "mcp-notes", write=["mcp-notes"] if write_grant else [])
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    names = [tool.name for tool in observed if tool.name.startswith("mcp_")]
+    assert len(names) == 1
+    assert names[0].endswith("_other")
+    prompt = setup.session.send_and_wait.await_args.args[0]
+    assert "1 remote MCP tool(s) were skipped" in prompt
+    await assert_clean(setup)

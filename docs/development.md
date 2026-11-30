@@ -527,8 +527,11 @@ rechecked on every call instead.
 - SDK names are `mcp_<8-hex API ID hash>_<8-hex tool name hash>_<name>`. The
   readable name is limited to `[A-Za-z0-9_-]` and 42 characters, so the name is
   at most 64 characters. Both digests are always present, so sanitizing or
-  truncating the readable part cannot merge two tools. A duplicate name is
-  skipped with the other rejected tools.
+  truncating the readable part cannot merge two tools. If a server lists the
+  same tool name more than once (within the inspection budget), every copy is
+  skipped and counted in the notice. HA's `APIInstance.async_call_tool`
+  dispatches to the first tool with a name, so a repeated name would make the
+  bound tool and the called tool differ; MCP recommends unique names per server.
 - Descriptions start with fixed text: the access label, the server and tool
   names reduced to safe characters and 64 characters each, and an untrusted-data
   label. Only the remote description after it is cut to `MCP_MAX_DESCRIPTION`.

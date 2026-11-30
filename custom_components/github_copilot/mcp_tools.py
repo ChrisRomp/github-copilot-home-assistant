@@ -6,8 +6,10 @@ import hashlib
 import json
 import logging
 import re
+from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
@@ -274,11 +276,19 @@ async def async_mcp_bindings(
         except Exception:  # noqa: BLE001 - one bad server must not block the turn
             unavailable += 1
             continue
-        for tool in instance.tools:
+        # One past the budget, so a server that exceeds it is still reported.
+        window = list(islice(instance.tools, MCP_MAX_INSPECTED_TOOLS - inspected + 1))
+        # HA dispatches by name to the first match, so a repeated name is
+        # ambiguous; MCP recommends unique names, so skip every copy.
+        name_counts = Counter(str(tool.name) for tool in window)
+        for tool in window:
             inspected += 1
             if inspected > MCP_MAX_INSPECTED_TOOLS:
                 rejected.add(f"inspection-limit:{api_id}")
                 break
+            if name_counts[str(tool.name)] > 1:
+                rejected.add(mcp_sdk_name(api_id, str(tool.name)))
+                continue
             annotations = getattr(tool, "annotations", None)
             read_only = bool(getattr(annotations, "read_only", False))
             if not read_only and api_id not in writable:
