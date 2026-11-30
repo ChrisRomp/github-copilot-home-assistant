@@ -85,6 +85,7 @@ from .const import (
     MAX_ACTIVE_SESSIONS,
     MAX_CONCURRENT_TURNS,
     MCP_TASK_DENIED_PROMPT,
+    MCP_WRITE_TIMEOUT_NOTICE,
     MEMORY_FORGET_TOOL,
     MEMORY_LIST_TOOL,
     MEMORY_MAX_FACTS,
@@ -677,6 +678,13 @@ class ConversationBackend:
                 await self._async_update_session_model(record)
             queue: asyncio.Queue[dict[str, Any] | _ToolRequest] = asyncio.Queue()
             active = True
+            # A timeout can cancel a remote write after the server applied it.
+            mcp_write_started = False
+
+            def mark_mcp_write() -> None:
+                nonlocal mcp_write_started
+                mcp_write_started = True
+
             tool_names: dict[str, str] = {}
             pending_tools: list[_ToolRequest] = []
             ha_api = api
@@ -847,6 +855,7 @@ class ConversationBackend:
                                 arguments,
                                 ha_tool_input.id,
                                 mcp_caller_allowed,
+                                None if mcp_binding.read_only else mark_mcp_write,
                             )
                         elif is_history:
                             if not history_enabled:
@@ -1095,6 +1104,8 @@ class ConversationBackend:
                         " The task was not retried; completed actions "
                         "have not been undone."
                         if is_task
+                        else MCP_WRITE_TIMEOUT_NOTICE
+                        if mcp_write_started
                         else ""
                     )
                 ) from err

@@ -1068,6 +1068,7 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
     from homeassistant.components.mcp import coordinator as mcp_coordinator
     from homeassistant.core import Context, HomeAssistant
     from homeassistant.helpers import llm
+    from homeassistant.helpers.json import json_dumps
     from mcp.types import CallToolResult
     from probatio import from_openapi
 
@@ -1167,6 +1168,37 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
         )
         assert result["error"] == "mcp_tool_error"
         assert len(json.dumps(result).encode()) <= 16_000
+
+        # HA 2026.10 keeps AnyUrl objects in resource results.
+        responses.append(
+            {
+                "content": [
+                    {
+                        "type": "resource",
+                        "resource": {
+                            "uri": "file:///notes/milk.txt",
+                            "mimeType": "text/plain",
+                            "text": "Buy milk",
+                        },
+                    },
+                    {
+                        "type": "resource_link",
+                        "uri": "https://example.com/n",
+                        "name": "n",
+                    },
+                ],
+                "isError": False,
+            }
+        )
+        result = await async_call_mcp_tool(
+            hass, lambda: options, bindings[0], {"query": "milk"}, "call", allowed
+        )
+        assert "error" not in result
+        assert json.loads(json_dumps(result))["content"][0]["resource"] == {
+            "uri": "file:///notes/milk.txt",
+            "mimeType": "text/plain",
+            "text": "Buy milk",
+        }
 
         responses.append({"content": [], "isError": False, "error": "remote"})
         result = await async_call_mcp_tool(

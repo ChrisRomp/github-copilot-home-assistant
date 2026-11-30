@@ -171,6 +171,9 @@ CAPABILITIES_SYSTEM_PROMPT = (
     "a restriction only when it prevents answering the actual request. Do not "
     "repeat capability warnings after a successful answer."
 )
+MCP_WRITE_TIMEOUT_NOTICE = (
+    " A remote action may already have completed. Check it before you repeat it."
+)
 MCP_TASK_DENIED_PROMPT = (
     " Remote MCP tools are not available to this task, because it has no "
     "signed-in Home Assistant user or the user lacks access."

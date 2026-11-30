@@ -4845,3 +4845,137 @@ async def test_failed_write_result_warns_it_may_have_completed(
         0 if read_only else 1
     )
     await assert_clean(setup)
+
+
+async def test_small_mcp_results_are_plain_json(setup, monkeypatch):
+    class Url:
+        def __str__(self):
+            return "file:///notes/a.txt"
+
+    data = {"content": [{"type": "resource", "resource": {"uri": Url()}}]}
+    notes = mcp_api(
+        tools=[mcp_tool("read", read_only=True)],
+        return_value=SimpleNamespace(data=data, error=False),
+    )
+    register_apis(setup, monkeypatch, notes)
+    select_mcp(setup, "mcp-notes")
+
+    _, results = await call_tools(setup, [("read", {})], lambda: turn(setup))
+
+    payload = json.loads(results["read"].text_result_for_llm.split("\n\n", 1)[1])
+    assert results["read"].result_type == "success"
+    assert payload == {
+        "content": [{"type": "resource", "resource": {"uri": "file:///notes/a.txt"}}]
+    }
+    await assert_clean(setup)
+
+
+async def test_spent_inspection_budget_skips_remaining_servers(setup, monkeypatch):
+    monkeypatch.setattr(
+        sys.modules["custom_components.github_copilot.mcp_tools"],
+        "MCP_MAX_INSPECTED_TOOLS",
+        3,
+    )
+    first = mcp_api(tools=[mcp_tool(f"t{i}", read_only=True) for i in range(5)])
+    second = mcp_api(api_id="mcp-more", tools=[mcp_tool("x", read_only=True)])
+    second.async_get_api_instance = AsyncMock(return_value=second.instance)
+    register_apis(setup, monkeypatch, first, second)
+    select_mcp(setup, "mcp-notes", "mcp-more")
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    second.async_get_api_instance.assert_not_awaited()
+    assert len([tool for tool in observed if tool.name.startswith("mcp_")]) == 3
+    prompt = setup.session.send_and_wait.await_args.args[0]
+    assert "2 remote MCP tool(s) were skipped" in prompt
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_conversation_timeout_during_mcp_write_warns(
+    setup, monkeypatch, read_only
+):
+    monkeypatch.setattr(setup.module, "REQUEST_TIMEOUT_SECONDS", 0.05)
+    started = asyncio.Event()
+
+    async def hang(tool_input):
+        started.set()
+        await asyncio.Event().wait()
+
+    notes = mcp_api(tools=[mcp_tool("act", read_only=read_only)], side_effect=hang)
+    register_apis(setup, monkeypatch, notes)
+    select_mcp(setup, "mcp-notes", write=["mcp-notes"])
+
+    async def send(*args, **kwargs):
+        tool = next(
+            t
+            for t in setup.session.set_tools.await_args.args[0]
+            if t.name.endswith("_act")
+        )
+        return await tool.handler(
+            ToolInvocation(tool_name=tool.name, tool_call_id="act", arguments={})
+        )
+
+    setup.session.send_and_wait.side_effect = send
+    with pytest.raises(setup.error) as raised:
+        await turn(setup)
+
+    assert started.is_set()
+    assert str(raised.value).startswith("GitHub Copilot did not respond")
+    assert ("may already have completed" in str(raised.value)) is (not read_only)
+    await assert_clean(setup)
+
+
+async def test_rejected_mcp_write_does_not_add_timeout_notice(setup, monkeypatch):
+    monkeypatch.setattr(setup.module, "REQUEST_TIMEOUT_SECONDS", 0.05)
+    notes = mcp_api(tools=[mcp_tool("act", read_only=False)])
+    register_apis(setup, monkeypatch, notes)
+    select_mcp(setup, "mcp-notes", write=["mcp-notes"])
+
+    async def send(*args, **kwargs):
+        tool = next(
+            t
+            for t in setup.session.set_tools.await_args.args[0]
+            if t.name.endswith("_act")
+        )
+        # The owner removes the write grant, so the call is rejected locally.
+        setup.entry.options = {**setup.entry.options, "mcp_write_servers": []}
+        await tool.handler(
+            ToolInvocation(tool_name=tool.name, tool_call_id="act", arguments={})
+        )
+        await asyncio.Event().wait()
+
+    setup.session.send_and_wait.side_effect = send
+    with pytest.raises(setup.error) as raised:
+        await turn(setup)
+
+    notes.instance.async_call_tool.assert_not_awaited()
+    assert "may already have completed" not in str(raised.value)
+    await assert_clean(setup)
+
+
+async def test_mcp_integers_beyond_json_range_become_strings(setup, monkeypatch):
+    data = {"big": 2**70, "small": 7, "negative": -(2**63)}
+    notes = mcp_api(
+        tools=[mcp_tool("read", read_only=True)],
+        return_value=SimpleNamespace(data=data, error=False),
+    )
+    register_apis(setup, monkeypatch, notes)
+    select_mcp(setup, "mcp-notes")
+
+    _, results = await call_tools(setup, [("read", {})], lambda: turn(setup))
+
+    payload = json.loads(results["read"].text_result_for_llm.split("\n\n", 1)[1])
+    assert payload == {"big": str(2**70), "small": 7, "negative": -(2**63)}
+    await assert_clean(setup)
+
+
+def test_normalized_mcp_result_still_fits_the_budget(setup):
+    from custom_components.github_copilot.const import MCP_MAX_RESULT_BYTES
+    from custom_components.github_copilot.mcp_tools import _bounded
+
+    # Under the limit as numbers, over it once each number is quoted.
+    result = _bounded({"numbers": [2**64] * 720})
+
+    assert len(json.dumps(result).encode()) <= MCP_MAX_RESULT_BYTES
+    assert result["status"] == "incomplete"

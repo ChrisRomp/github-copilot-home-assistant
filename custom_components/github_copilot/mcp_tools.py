@@ -227,6 +227,12 @@ def mcp_description(api: Any, tool: Any, read_only: bool) -> str:
     return prefix + remote[: max(0, MCP_MAX_DESCRIPTION - len(prefix))]
 
 
+def _json_int(text: str) -> int | str:
+    """Keep integers HA's JSON encoder accepts; larger ones become strings."""
+    value = int(text)
+    return value if -(2**63) <= value < 2**64 else text
+
+
 def _json_size(value: Any) -> int:
     """Upper bound for any HA JSON encoder; ASCII escaping is never smaller."""
     return len(json.dumps(value, default=str).encode())
@@ -258,6 +264,10 @@ async def async_mcp_bindings(
         api = apis.get(api_id)
         if api is None or not mcp_api_granted(api, options):
             unavailable += 1
+            continue
+        if inspected >= MCP_MAX_INSPECTED_TOOLS:
+            # The shared budget is spent; do not load this server's catalog.
+            rejected.add(f"inspection-limit:{api_id}")
             continue
         try:
             instance = await api.async_get_api_instance(llm_context)
@@ -347,8 +357,14 @@ def mcp_tools_deferred(bindings: list[McpToolBinding]) -> bool:
 def _bounded(data: dict[str, Any]) -> dict[str, Any]:
     """Bound the final serialized result, including escaping of the preview."""
     try:
-        if _json_size(data) <= MCP_MAX_RESULT_BYTES:
-            return data
+        # HA 2026.10 keeps Pydantic objects such as AnyUrl in MCP results, and
+        # HA's JSON encoder rejects them; return plain JSON values only.
+        ascii_text = json.dumps(data, default=str)
+        if len(ascii_text.encode()) <= MCP_MAX_RESULT_BYTES:
+            normalized = json.loads(ascii_text, parse_int=_json_int)
+            # Quoting oversized integers can push the result past the budget.
+            if _json_size(normalized) <= MCP_MAX_RESULT_BYTES:
+                return normalized
         text = json.dumps(data, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
         return {"error": "result_serialization_failed", "error_text": CALL_FAILED}
@@ -378,6 +394,7 @@ async def async_call_mcp_tool(
     arguments: dict[str, Any],
     call_id: str,
     caller_allowed: Callable[[], Awaitable[bool]],
+    on_remote_call: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Recheck the caller and the owner's grant, then call the owning server."""
     if not await caller_allowed():
@@ -391,6 +408,8 @@ async def async_call_mcp_tool(
         binding.api_id
     ) is not binding.api or not mcp_api_granted(binding.api, options):
         raise HomeAssistantError(SERVER_UNAVAILABLE)
+    if on_remote_call is not None:
+        on_remote_call()
     try:
         result = await binding.instance.async_call_tool(
             llm.ToolInput(

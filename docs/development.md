@@ -537,7 +537,8 @@ rechecked on every call instead.
   than `MCP_MAX_SCHEMA_BYTES`, would take the MCP definitions over
   `MCP_MAX_DEFINITION_BYTES`, or is past `MCP_MAX_TOOLS`. At most
   `MCP_MAX_INSPECTED_TOOLS` tools are examined per request, including tools that
-  are later skipped or not allowed, and scanning stops there. The definition
+  are later skipped or not allowed. Scanning stops there, and the remaining
+  servers' catalogs are not loaded; each counts as skipped in the notice. The definition
   budgets, and `MCP_EAGER_DEFINITION_BYTES`, measure each tool as it is sent:
   the JSON of its SDK name, escaped description, and schema. These caps bound
   local work; `set_tools` sends the definitions to the runtime on every turn.
@@ -554,6 +555,10 @@ rechecked on every call instead.
   `set_tools`. Without `tool_search`, this runtime does not defer custom tools.
   The native contract `test_native_large_mcp_tool_sets_load_through_tool_search`
   verifies this; rerun it on SDK upgrades.
+- Results are converted to plain JSON values (`default=str`) before they are
+  returned. HA 2026.10 keeps Pydantic objects such as `AnyUrl` in resource
+  results, and HA's JSON encoder rejects them. Integers outside the 64-bit range
+  that HA's encoder accepts become strings.
 - `MCP_MAX_RESULT_BYTES` bounds the final serialized result, including the
   re-escaped preview of an oversized result (`status: incomplete`). It stays
   below the SDK's 20,480-byte large-output default, so results stay inline. The
@@ -564,7 +569,11 @@ rechecked on every call instead.
   completed, because a write can succeed before the connection or
   authentication fails. A write tool whose result HA marks as failed (MCP
   `isError`) gets the same fixed text in `error_text`, and the truncation
-  envelope keeps it.
+  envelope keeps it. If a conversation times out after its turn sent an MCP
+  write to the server (after all local checks passed), the timeout message adds
+  `MCP_WRITE_TIMEOUT_NOTICE`, because the
+  cancelled call may already have been applied. AI Task timeouts already state
+  that completed actions are not undone.
 - A top-level `error` key is the failure signal for the backend. Only HA's
   `ToolResult.error` flag sets it (`{"error": "mcp_tool_error", "result": ...}`).
   On HA 2026.10, `CallToolResult` keeps unknown fields, so a successful result
