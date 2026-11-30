@@ -25,7 +25,7 @@ HA_COPILOT_NATIVE_TESTS=1 pytest tests/test_sdk_contract.py  # cached SDK runtim
 
 - Before running real-HA contracts (`HA_COPILOT_HA_TESTS=1`), install the
   requirements declared in the installed HA's `conversation`, `camera`, `image`,
-  and `stream` component manifests.
+  `stream`, and `mcp` component manifests.
   `python .github/scripts/ha_release_watch.py install <ha-version>` installs
   them along with the dev dependencies, as CI does. A green run without the
   flag can hide skipped contracts.
@@ -79,6 +79,10 @@ HA_COPILOT_NATIVE_TESTS=1 pytest tests/test_sdk_contract.py  # cached SDK runtim
     enabled `assist_satellite` that is in options or allowed by allow-all mode.
     Exposure checks use the `conversation` assistant namespace.
   - AI Tasks never receive memory or satellite-history tools.
+  - Remote MCP tools: administrators always; non-admin users only with
+    `mcp_allow_users`; no-user conversations only from an enabled, registered
+    satellite in `mcp_satellites`; no-user AI Tasks never. Recheck the caller,
+    the server selection, and its write grant on every call.
   - Never call exposure helpers on arbitrary model-supplied entity IDs.
 - **Trusted prompt channel:** Only fixed integration text, capability state,
   and the owner's literal Additional instructions enter system instructions.
@@ -107,7 +111,9 @@ HA_COPILOT_NATIVE_TESTS=1 pytest tests/test_sdk_contract.py  # cached SDK runtim
   `translations/en.json`; a test enforces this.
 - **SDK upgrades:** Update the pin in both files. Then reverify the native
   runtime contracts, image resource profile, and session-ownership gates before
-  advancing them in `const.py`. Never auto-merge SDK updates.
+  advancing them in `const.py`. Also confirm that `MCP_MAX_RESULT_BYTES` stays
+  below the SDK's large-output default (20,480 bytes in the current pin), and
+  rerun the native MCP tool-search contract. Never auto-merge SDK updates.
 - **Tests:** `tests/conftest.py` supplies lightweight HA boundary doubles for
   unit tests. Behavior that depends on real HA objects belongs in the gated
   `tests/test_ha_contract.py` or `tests/test_ai_task.py`. Tests must never

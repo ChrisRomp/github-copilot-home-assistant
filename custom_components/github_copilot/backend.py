@@ -84,6 +84,8 @@ from .const import (
     ISSUE_TASK_MODEL_UNAVAILABLE,
     MAX_ACTIVE_SESSIONS,
     MAX_CONCURRENT_TURNS,
+    MCP_TASK_DENIED_PROMPT,
+    MCP_WRITE_TIMEOUT_NOTICE,
     MEMORY_FORGET_TOOL,
     MEMORY_LIST_TOOL,
     MEMORY_MAX_FACTS,
@@ -116,6 +118,17 @@ from .llm_api import (
     async_require_admin,
     home_assistant_api_supported,
     selected_llm_apis,
+)
+from .mcp_tools import (
+    MCP_ALLOWED,
+    McpMissing,
+    McpToolBinding,
+    async_call_mcp_tool,
+    async_mcp_bindings,
+    async_mcp_caller_status,
+    mcp_request_notice,
+    mcp_tools_deferred,
+    selected_mcp_servers,
 )
 from .memory import MemoryManager, render_reference
 from .models import (
@@ -260,6 +273,7 @@ class ConversationBackend:
         self._rejected_models: dict[str, float] = {}
         self._available_model_ids: set[str] = set()
         self._admin_tools_warning_logged = False
+        self._mcp_warned_tools: set[str] = set()
 
     async def async_handle_message(
         self,
@@ -590,6 +604,29 @@ class ConversationBackend:
         history_budget = HistoryTurnBudget()
         satellite_id = None if is_task else getattr(user_input, "satellite_id", None)
 
+        async def mcp_status_now() -> str:
+            return await async_mcp_caller_status(
+                self.hass,
+                self.entry.options,
+                context,
+                satellite_id=satellite_id,
+                is_task=is_task,
+            )
+
+        async def mcp_caller_allowed() -> bool:
+            return await mcp_status_now() == MCP_ALLOWED
+
+        mcp_status = await mcp_status_now()
+        mcp_tools, mcp_missing = (
+            await async_mcp_bindings(
+                self.hass, self.entry.options, context, self._mcp_warned_tools
+            )
+            if mcp_status == MCP_ALLOWED
+            else ([], McpMissing())
+        )
+        mcp_by_name = {binding.sdk_name: binding for binding in mcp_tools}
+        mcp_notice = mcp_request_notice(mcp_missing)
+
         async def require_active_admin() -> None:
             await async_require_admin(self.hass, context.context)
             if HOME_ASSISTANT_API not in (selected_llm_apis(self.entry.options) or []):
@@ -605,6 +642,7 @@ class ConversationBackend:
             admin_api_active,
             satellite_id=satellite_id,
             history_access=history_enabled,
+            mcp_status=mcp_status,
         )
         if self._memory_enabled and not is_task:
             session_key += ":shared-memory"
@@ -618,6 +656,8 @@ class ConversationBackend:
                 user_input,
                 admin_notice,
                 history_status,
+                mcp_tools,
+                mcp_status,
             ) as record,
             record.lock,
         ):
@@ -638,6 +678,13 @@ class ConversationBackend:
                 await self._async_update_session_model(record)
             queue: asyncio.Queue[dict[str, Any] | _ToolRequest] = asyncio.Queue()
             active = True
+            # A timeout can cancel a remote write after the server applied it.
+            mcp_write_started = False
+
+            def mark_mcp_write() -> None:
+                nonlocal mcp_write_started
+                mcp_write_started = True
+
             tool_names: dict[str, str] = {}
             pending_tools: list[_ToolRequest] = []
             ha_api = api
@@ -664,6 +711,7 @@ class ConversationBackend:
                 admin_notice,
                 include_memory=not is_task,
                 history_enabled=history_enabled,
+                mcp_tools=mcp_tools,
             )
             loop = asyncio.get_running_loop()
             session_error: SessionErrorData | None = None
@@ -737,6 +785,7 @@ class ConversationBackend:
                     is_context = item.sdk_name == CONTEXT_TOOL_NAME
                     is_memory = item.sdk_name in MEMORY_TOOLS and not is_task
                     is_history = item.sdk_name in HISTORY_TOOLS and not is_task
+                    mcp_binding = mcp_by_name.get(item.sdk_name)
                     if (
                         ha_name is None
                         or (
@@ -744,6 +793,7 @@ class ConversationBackend:
                             and not is_context
                             and not is_memory
                             and not is_history
+                            and mcp_binding is None
                         )
                         or not isinstance(arguments, dict)
                     ):
@@ -796,6 +846,16 @@ class ConversationBackend:
                                 await require_active_assist()
                             tool_result = self._context_tool_result(
                                 arguments, user_input, chat_log
+                            )
+                        elif mcp_binding is not None:
+                            tool_result = await async_call_mcp_tool(
+                                self.hass,
+                                lambda: self.entry.options,
+                                mcp_binding,
+                                arguments,
+                                ha_tool_input.id,
+                                mcp_caller_allowed,
+                                None if mcp_binding.read_only else mark_mcp_write,
                             )
                         elif is_history:
                             if not history_enabled:
@@ -902,6 +962,17 @@ class ConversationBackend:
                     != "available"
                 ):
                     raise HomeAssistantError("Satellite history access changed.")
+                # Recheck even with no current tools: a cached session can hold
+                # earlier MCP results.
+                if mcp_status == MCP_ALLOWED and not await mcp_caller_allowed():
+                    raise HomeAssistantError("Remote MCP tool access changed.")
+                if mcp_notice:
+                    # Fixed integration text with counts only, never server data.
+                    prompt = f"{mcp_notice}\n\n" + (
+                        prompt
+                        if prompt != user_input.text
+                        else f"Actual request:\n{prompt}"
+                    )
                 send_started = True
                 return await record.session.send_and_wait(
                     prompt,
@@ -1033,6 +1104,8 @@ class ConversationBackend:
                         " The task was not retried; completed actions "
                         "have not been undone."
                         if is_task
+                        else MCP_WRITE_TIMEOUT_NOTICE
+                        if mcp_write_started
                         else ""
                     )
                 ) from err
@@ -1067,10 +1140,18 @@ class ConversationBackend:
         request: ConversationInput | DataTaskRequest,
         admin_notice: str | None,
         history_status: str | None = None,
+        mcp_tools: list[McpToolBinding] | None = None,
+        mcp_status: str | None = None,
     ):
         if not isinstance(request, DataTaskRequest):
             yield await self._async_get_session(
-                key, api, instructions, admin_notice, history_status
+                key,
+                api,
+                instructions,
+                admin_notice,
+                history_status,
+                mcp_tools,
+                mcp_status,
             )
             return
         image_request = request if isinstance(request, ImageTaskRequest) else None
@@ -1083,6 +1164,7 @@ class ConversationBackend:
                 task_mode=True,
                 image_request=image_request,
                 task_request=request,
+                mcp_status=mcp_status,
             )
         except Exception as err:
             await self._async_raise_if_authentication_error(err)
@@ -1365,6 +1447,8 @@ class ConversationBackend:
         instructions: str,
         admin_notice: str | None,
         history_status: str | None,
+        mcp_tools: list[McpToolBinding] | None = None,
+        mcp_status: str | None = None,
     ) -> _SessionRecord:
         """Reuse an active session or create a bounded new one."""
         async with self._session_lock:
@@ -1402,6 +1486,7 @@ class ConversationBackend:
                 admin_notice,
                 include_memory=True,
                 history_enabled=history_status == "available",
+                mcp_tools=mcp_tools,
             )
             prompt_context = {"instructions": instructions}
             model_id = await self.async_resolve_model()
@@ -1412,6 +1497,7 @@ class ConversationBackend:
                     prompt_context,
                     admin_notice=admin_notice,
                     history_status=history_status,
+                    mcp_status=mcp_status,
                 )
             except Exception as err:
                 model_id = await self._async_recover_model(model_id, err)
@@ -1422,6 +1508,7 @@ class ConversationBackend:
                         prompt_context,
                         admin_notice=admin_notice,
                         history_status=history_status,
+                        mcp_status=mcp_status,
                     )
                 except Exception as retry_err:
                     self._raise_sdk_error(model_id, retry_err)
@@ -1564,6 +1651,7 @@ class ConversationBackend:
         *,
         admin_notice: str | None = None,
         history_status: str | None = None,
+        mcp_status: str | None = None,
         task_mode: bool = False,
         image_request: ImageTaskRequest | None = None,
         task_request: DataTaskRequest | None = None,
@@ -1614,15 +1702,26 @@ class ConversationBackend:
                         "identity": {
                             "action": "replace",
                             "content": AI_TASK_SYSTEM_PROMPT
+                            + (
+                                MCP_TASK_DENIED_PROMPT
+                                if mcp_status not in (None, "disabled", MCP_ALLOWED)
+                                else ""
+                            )
                             if task_mode
                             else self._conversation_system_prompt(
-                                admin_notice, history_status
+                                admin_notice, history_status, mcp_status
                             ),
                         },
                     },
                 },
                 organization_custom_instructions=prompt_context["instructions"],
                 tools=sdk_tools,
+                # Adds tool_search_tool only while some tool is deferred.
+                tool_search=(
+                    {"enabled": True, "defer_threshold": 1}
+                    if image_request is None
+                    else None
+                ),
                 available_tools=(
                     [f"builtin:{IMAGE_TOOL_NAME}"]
                     if image_request is not None
@@ -1940,6 +2039,7 @@ class ConversationBackend:
         *,
         satellite_id: str | None = None,
         history_access: bool = False,
+        mcp_status: str | None = None,
     ) -> str:
         """Hash conversation and HA identity without persisting user identifiers."""
         if not conversation_id:
@@ -1952,6 +2052,7 @@ class ConversationBackend:
                 str(satellite_id or ""),
                 str(history_access),
                 str(admin_api_active),
+                str(mcp_status or ""),
             )
         )
         return hashlib.sha256(identity.encode()).hexdigest()
@@ -1961,7 +2062,10 @@ class ConversationBackend:
         return self.entry.options.get(CONF_PROMPT) or ""
 
     def _conversation_system_prompt(
-        self, admin_notice: str | None, history_status: str | None = None
+        self,
+        admin_notice: str | None,
+        history_status: str | None = None,
+        mcp_status: str | None = None,
     ) -> str:
         """Explain configured capabilities without granting access to their tools."""
         admin_state = (
@@ -1989,6 +2093,13 @@ class ConversationBackend:
                     else "enabled for selected satellites"
                     if self.entry.options.get(CONF_ALLOWED_SATELLITES)
                     else "disabled"
+                ),
+                mcp_servers=(
+                    "disabled"
+                    if not selected_mcp_servers(self.entry.options)
+                    else "enabled"
+                    if mcp_status in (None, MCP_ALLOWED)
+                    else "enabled; unavailable for this request"
                 ),
             ),
         ]
@@ -2026,6 +2137,27 @@ class ConversationBackend:
         }
         if history_status in history_guidance:
             parts.append(history_guidance[history_status])
+        mcp_guidance = {
+            "user_not_allowed": (
+                "Remote MCP tools are not enabled for this Home Assistant user. If "
+                "the request needs them, say so briefly."
+            ),
+            "satellite_not_allowed": (
+                "This Assist satellite does not have access to remote MCP tools. "
+                "If the request needs them, say they are not enabled for this "
+                "device. Do not suggest signing in to the satellite."
+            ),
+            "unrecognized_satellite": (
+                "This request has no signed-in user and no recognized Assist "
+                "satellite, so no remote MCP tools are provided."
+            ),
+            "request_context_unavailable": (
+                "This request has no verified caller, so no remote MCP tools are "
+                "provided."
+            ),
+        }
+        if mcp_status in mcp_guidance:
+            parts.append(mcp_guidance[mcp_status])
         if self._memory_enabled:
             parts.append(MEMORY_POLICY)
         return "\n\n".join(parts)
@@ -2076,6 +2208,7 @@ class ConversationBackend:
         *,
         include_memory: bool = False,
         history_enabled: bool = False,
+        mcp_tools: list[McpToolBinding] | None = None,
     ) -> list[CopilotTool]:
         """Convert the selected Home Assistant APIs to SDK tool definitions."""
         tools: list[CopilotTool] = []
@@ -2238,6 +2371,17 @@ class ConversationBackend:
                     skip_permission=True,
                 )
             )
+        for binding in mcp_tools or ():
+            names[binding.sdk_name] = binding.tool.name
+            tools.append(
+                CopilotTool(
+                    name=binding.sdk_name,
+                    description=binding.description,
+                    parameters=binding.parameters,
+                    handler=handler,
+                    skip_permission=True,
+                )
+            )
         names[CONTEXT_TOOL_NAME] = CONTEXT_TOOL_NAME
         tools.append(
             CopilotTool(
@@ -2259,6 +2403,14 @@ class ConversationBackend:
                 skip_permission=True,
             )
         )
+        # Only a large MCP tool set is deferred; integration tools always load.
+        deferred = (
+            {binding.sdk_name for binding in mcp_tools}
+            if mcp_tools and mcp_tools_deferred(mcp_tools)
+            else set()
+        )
+        for tool in tools:
+            tool.defer = "auto" if tool.name in deferred else "never"
         return tools
 
 

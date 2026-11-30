@@ -1058,6 +1058,224 @@ async def test_real_administrator_tools_read_logs_and_call_actions(
         await hass.async_stop()
 
 
+async def test_real_mcp_client_tools_are_discovered_gated_and_called(
+    tmp_path, monkeypatch
+):
+    from contextlib import asynccontextmanager
+
+    import annotationlib
+    from homeassistant.components.mcp import ModelContextProtocolAPI
+    from homeassistant.components.mcp import coordinator as mcp_coordinator
+    from homeassistant.core import Context, HomeAssistant
+    from homeassistant.helpers import llm
+    from homeassistant.helpers.json import json_dumps
+    from mcp.types import CallToolResult
+    from probatio import from_openapi
+
+    from custom_components.github_copilot.mcp_tools import (
+        async_call_mcp_tool,
+        async_mcp_bindings,
+        registered_mcp_apis,
+    )
+    from custom_components.github_copilot.schema import convert_tool_schema
+
+    def tool(name, *, read_only):
+        return mcp_coordinator.ModelContextProtocolTool(
+            name,
+            None,
+            f"{name} notes",
+            from_openapi(
+                {
+                    "type": "object",
+                    "properties": {"query": {"type": "string"}},
+                    "required": ["query"],
+                }
+            ),
+            "http://mcp.invalid/mcp",
+            SimpleNamespace(),
+            annotations=llm.ToolAnnotations(read_only=read_only),
+        )
+
+    calls = []
+    responses = [{"content": [{"type": "text", "text": "hit"}], "isError": False}]
+
+    @asynccontextmanager
+    async def fake_client(hass, url, token_manager):
+        async def call_tool(name, arguments):
+            calls.append((name, arguments))
+            return CallToolResult.model_validate(responses[-1])
+
+        yield SimpleNamespace(call_tool=call_tool), None
+
+    monkeypatch.setattr(mcp_coordinator, "mcp_client", fake_client)
+    hass = HomeAssistant(str(tmp_path))
+    try:
+        api = ModelContextProtocolAPI(
+            hass=hass,
+            id="mcp-notes",
+            name="Notes",
+            coordinator=SimpleNamespace(
+                data=[tool("search", read_only=True), tool("delete", read_only=False)],
+                config_entry=SimpleNamespace(entry_id="entry-notes"),
+            ),
+        )
+        llm.async_register_api(hass, api)
+        assert registered_mcp_apis(hass) == {"mcp-notes": api}
+        # Grants are bound to the entry the real coordinator stores here.
+        assert "config_entry" in annotationlib.get_annotations(
+            mcp_coordinator.ModelContextProtocolCoordinator,
+            format=annotationlib.Format.FORWARDREF,
+        )
+
+        options = {
+            "mcp_servers": ["mcp-notes"],
+            "mcp_server_entries": {"mcp-notes": "entry-notes"},
+        }
+        context = llm.LLMContext(
+            platform="github_copilot",
+            context=Context(),
+            language="en",
+            assistant="conversation",
+            device_id=None,
+        )
+        bindings, _ = await async_mcp_bindings(hass, options, context)
+        assert [binding.tool.name for binding in bindings] == ["search"]
+
+        async def allowed():
+            return True
+
+        schema = convert_tool_schema(
+            bindings[0].tool.parameters,
+            custom_serializer=bindings[0].instance.custom_serializer,
+        )
+        assert schema["type"] == "object"
+        assert schema["required"] == ["query"]
+
+        result = await async_call_mcp_tool(
+            hass, lambda: options, bindings[0], {"query": "milk"}, "call", allowed
+        )
+        assert calls == [("search", {"query": "milk"})]
+        assert result["content"][0]["text"] == "hit"
+        assert "error" not in result
+
+        # HA 2026.10 keeps unknown result fields; 2026.11 drops them.
+        responses.append({"content": [], "isError": True, "error": "e" * 20_000})
+        result = await asyncio.wait_for(
+            async_call_mcp_tool(
+                hass, lambda: options, bindings[0], {"query": "milk"}, "call", allowed
+            ),
+            5,
+        )
+        assert result["error"] == "mcp_tool_error"
+        assert len(json.dumps(result).encode()) <= 16_000
+
+        # HA 2026.10 keeps AnyUrl objects in resource results.
+        responses.append(
+            {
+                "content": [
+                    {
+                        "type": "resource",
+                        "resource": {
+                            "uri": "file:///notes/milk.txt",
+                            "mimeType": "text/plain",
+                            "text": "Buy milk",
+                        },
+                    },
+                    {
+                        "type": "resource_link",
+                        "uri": "https://example.com/n",
+                        "name": "n",
+                    },
+                ],
+                "isError": False,
+            }
+        )
+        result = await async_call_mcp_tool(
+            hass, lambda: options, bindings[0], {"query": "milk"}, "call", allowed
+        )
+        assert "error" not in result
+        assert json.loads(json_dumps(result))["content"][0]["resource"] == {
+            "uri": "file:///notes/milk.txt",
+            "mimeType": "text/plain",
+            "text": "Buy milk",
+        }
+
+        responses.append({"content": [], "isError": False, "error": "remote"})
+        result = await async_call_mcp_tool(
+            hass, lambda: options, bindings[0], {"query": "milk"}, "call", allowed
+        )
+        assert "error" not in result
+
+        options["mcp_write_servers"] = ["mcp-notes"]
+        bindings, _ = await async_mcp_bindings(hass, options, context)
+        assert {binding.tool.name for binding in bindings} == {"search", "delete"}
+    finally:
+        await hass.async_stop()
+
+
+async def test_real_mcp_caller_status_uses_auth_users_and_satellite_registry(
+    tmp_path,
+):
+    from homeassistant.auth import auth_manager_from_config
+    from homeassistant.core import Context, HomeAssistant
+    from homeassistant.helpers import device_registry as dr
+    from homeassistant.helpers import entity_registry as er
+
+    from custom_components.github_copilot.mcp_tools import (
+        MCP_ALLOWED,
+        async_mcp_caller_status,
+    )
+
+    hass = HomeAssistant(str(tmp_path))
+    try:
+        hass.config_entries = SimpleNamespace(async_wait_initialized=AsyncMock())
+        dr.async_setup(hass)
+        await dr.async_load(hass, load_empty=True)
+        await er.async_load(hass, load_empty=True)
+        hass.auth = await auth_manager_from_config(hass, [], [])
+        # The first user is the owner, which HA cannot deactivate.
+        await hass.auth.async_create_user("Owner", group_ids=["system-admin"])
+        admin = await hass.auth.async_create_user("Admin", group_ids=["system-admin"])
+        member = await hass.auth.async_create_user("Member", group_ids=["system-users"])
+        registry = er.async_get(hass)
+        kitchen = registry.async_get_or_create(
+            "assist_satellite", "test", "kitchen", suggested_object_id="kitchen"
+        )
+        disabled = registry.async_get_or_create(
+            "assist_satellite",
+            "test",
+            "garage",
+            suggested_object_id="garage",
+            disabled_by=er.RegistryEntryDisabler.USER,
+        )
+        options = {
+            "mcp_servers": ["mcp-notes"],
+            "mcp_satellites": [kitchen.id, disabled.id],
+        }
+
+        async def status(user_id, satellite_id=None, *, is_task=False, **extra):
+            return await async_mcp_caller_status(
+                hass,
+                {**options, **extra},
+                SimpleNamespace(context=Context(user_id=user_id)),
+                satellite_id=satellite_id,
+                is_task=is_task,
+            )
+
+        assert await status(admin.id) == MCP_ALLOWED
+        assert await status(member.id) == "user_not_allowed"
+        assert await status(member.id, mcp_allow_users=True) == MCP_ALLOWED
+        assert await status(None, kitchen.entity_id) == MCP_ALLOWED
+        assert await status(None, disabled.entity_id) == "unrecognized_satellite"
+        assert await status(None, kitchen.entity_id, is_task=True) == (
+            "task_without_user"
+        )
+        await hass.auth.async_update_user(admin, is_active=False)
+        assert await status(admin.id) == "request_context_unavailable"
+    finally:
+        await hass.async_stop()
+
+
 async def test_real_flows_use_multiline_additional_instructions(tmp_path):
     from homeassistant.const import CONF_PROMPT
     from homeassistant.core import HomeAssistant

@@ -34,7 +34,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PYPI_URL = "https://pypi.org/pypi/homeassistant/json"
 PROJECT_MIN_PYTHON = (3, 14, 2)
-CONTRACT_COMPONENTS = ("conversation", "camera", "image", "stream")
+CONTRACT_COMPONENTS = ("conversation", "camera", "image", "stream", "mcp")
 
 LABEL = "ha-compat"
 ISSUE_AUTHOR = "github-actions[bot]"
