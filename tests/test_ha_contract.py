@@ -1066,6 +1066,7 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
     import annotationlib
     from homeassistant.components.mcp import ModelContextProtocolAPI
     from homeassistant.components.mcp import coordinator as mcp_coordinator
+    from homeassistant.config_entries import SOURCE_USER
     from homeassistant.core import Context, HomeAssistant
     from homeassistant.helpers import llm
     from homeassistant.helpers.json import json_dumps
@@ -1078,6 +1079,12 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
         registered_mcp_apis,
     )
     from custom_components.github_copilot.schema import convert_tool_schema
+
+    entry = SimpleNamespace(
+        entry_id="entry-notes",
+        data={"server_name": "Notes Server"},
+        source=SOURCE_USER,
+    )
 
     def tool(name, *, read_only):
         return mcp_coordinator.ModelContextProtocolTool(
@@ -1092,7 +1099,7 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
                 }
             ),
             "http://mcp.invalid/mcp",
-            SimpleNamespace(),
+            entry,
             annotations=llm.ToolAnnotations(read_only=read_only),
         )
 
@@ -1101,7 +1108,8 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
 
     @asynccontextmanager
     async def fake_client(hass, url, token_manager):
-        async def call_tool(name, arguments):
+        async def call_tool(name, arguments, *, meta=None):
+            assert meta is None
             calls.append((name, arguments))
             return CallToolResult.model_validate(responses[-1])
 
@@ -1109,6 +1117,7 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
 
     monkeypatch.setattr(mcp_coordinator, "mcp_client", fake_client)
     hass = HomeAssistant(str(tmp_path))
+    hass.config_entries = SimpleNamespace(async_entries=lambda domain: [entry])
     try:
         api = ModelContextProtocolAPI(
             hass=hass,
@@ -1116,7 +1125,7 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
             name="Notes",
             coordinator=SimpleNamespace(
                 data=[tool("search", read_only=True), tool("delete", read_only=False)],
-                config_entry=SimpleNamespace(entry_id="entry-notes"),
+                config_entry=entry,
             ),
         )
         llm.async_register_api(hass, api)
@@ -1139,7 +1148,8 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
             device_id=None,
         )
         bindings, _ = await async_mcp_bindings(hass, options, context)
-        assert [binding.tool.name for binding in bindings] == ["search"]
+        prefix = "notes-server__" if hasattr(api, "_namespace") else ""
+        assert [binding.tool.name for binding in bindings] == [f"{prefix}search"]
 
         async def allowed():
             return True
@@ -1208,7 +1218,16 @@ async def test_real_mcp_client_tools_are_discovered_gated_and_called(
 
         options["mcp_write_servers"] = ["mcp-notes"]
         bindings, _ = await async_mcp_bindings(hass, options, context)
-        assert {binding.tool.name for binding in bindings} == {"search", "delete"}
+        assert {binding.tool.name for binding in bindings} == {
+            f"{prefix}search",
+            f"{prefix}delete",
+        }
+        write_binding = next(binding for binding in bindings if not binding.read_only)
+        result = await async_call_mcp_tool(
+            hass, lambda: options, write_binding, {"query": "milk"}, "write", allowed
+        )
+        assert calls[-1] == ("delete", {"query": "milk"})
+        assert "error" not in result
     finally:
         await hass.async_stop()
 
