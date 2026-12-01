@@ -486,9 +486,9 @@ MCP APIs are not added to `CONF_LLM_HASS_API`. HA's `MergedAPI` drops per-tool
 ownership and renames tools differently on 2026.10 (always namespaced by API
 name) and 2026.11 (namespaced by API ID only on collision). Instead, the backend
 gets one `APIInstance` per selected server for each request. It keeps a
-`McpToolBinding` per tool and calls the owning instance with the original tool
-name. Assist exposure checks do not apply to MCP tools; caller access is
-rechecked on every call instead.
+`McpToolBinding` per tool and calls the owning instance with the tool name HA
+exposes, including any HA namespace. Assist exposure checks do not apply to MCP
+tools; caller access is rechecked on every call instead.
 
 - Options: `mcp_servers` and `mcp_write_servers` store API IDs, only when not
   empty. Write grants require a selected server. `mcp_server_entries` binds each
