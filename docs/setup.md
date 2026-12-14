@@ -98,55 +98,63 @@ how the conversation agent and AI Task entity behave.
 
 ![GitHub Copilot options with separate conversation and AI Task model dropdowns, a 180-second task timeout, access settings, Additional instructions, and Submit.](images/setup/configure-integration.png)
 
-This Home Assistant 2026.12 example uses an illustrative model list and a
-registered bedroom satellite, with no MCP server configured. Your model list
-comes from your Copilot account. The screenshot shows device control,
-history access for one satellite, shared
-memory, and administrator tools enabled; **Allow history from all Assist
-satellites** is off. These optional capabilities are **off or empty by default**.
+The screenshots are examples, not defaults. This one shows sample models,
+device control, history access for one bedroom satellite, shared memory, and
+administrator tools enabled. Use the tables for the current settings and their
+defaults on a new setup.
 
-| Setting | What to choose |
-| --- | --- |
-| **Conversation model** | Select **Auto**, if available, or a specific model from your account's available models. Luna- or Haiku-class models are a good starting point for fast, efficient responses to many Home Assistant requests. |
-| **AI Task model** | Optionally choose a different model for automations. Initially defaults to the conversation model, but later changes to the conversation model do not change it. |
-| **AI Task timeout (seconds)** | Defaults to 180 seconds. This does not change Assist's 60-second timeout. |
-| **Allow control of Assist-exposed devices** | Allows conversations and AI Tasks to use Assist-exposed tools. It is **off by default**. |
-| **Allow Home Assistant administrator tools** | Allows administrator-authenticated conversations and data tasks to access logs, history and configuration, and perform administrative actions. Access is not restricted to Assist-exposed entities. It is **off by default**. |
-| **Assist satellites allowed to read history** | Lets selected, registered satellite endpoints make read-only history requests for currently Assist-exposed entities when no Home Assistant user is linked. The endpoint does not identify the speaker; anyone or any integration able to use it can ask about that history. It is **empty by default**. |
-| **Allow history from all Assist satellites** | Extends the same read-only access to all current and future satellite endpoints. Use only if every endpoint is trusted; it is **off by default**. |
-| **MCP servers available to Copilot** | Lets Home Assistant administrators use the selected servers' read-only tools in conversations and data tasks. The tools are not limited to Assist-exposed entities. It is **empty by default**. |
-| **MCP servers allowed to use write tools** | Also provides tools that a selected server does not mark as read-only. These tools can change data on the remote service. It is **empty by default**. |
-| **Allow other signed-in users to use MCP tools** | Lets signed-in users who are not administrators use the selected servers. It is **off by default**. |
-| **Assist satellites allowed to use MCP and Spook tools** | Lets requests without a signed-in user from these registered satellites use the selected servers, including any write tools you allow. This trusts the endpoint, not the speaker. AI Tasks without a signed-in user never get MCP tools. It is **empty by default**. |
-| **Allow Spook tools** | Lets Home Assistant administrators use [Spook](https://spook.boo/ai-agents)'s tools in conversations and data tasks. Spook's own settings decide which tools exist. Not restricted to Assist-exposed entities. It is **off by default** and appears only when Spook is installed. |
-| **Enable shared memory** | **Off by default.** Automatically remembers durable household facts for all callers of this entry's conversation agent. Stored in Home Assistant; not private per-user. Independent of device/admin tools; AI Tasks never receive memory. |
-| **Additional instructions** | Instructions for conversations only, such as "Keep replies brief and use Celsius." AI Tasks use the instructions supplied by each action. |
-
-The MCP settings appear when Home Assistant's
-[Model Context Protocol integration](https://www.home-assistant.io/integrations/mcp/)
-has registered a server, or when Copilot has a saved server selection. The
-2026.12 example below shows a disposable **Household Notes** server selected
-for read-only tools. Write access, other signed-in users, and voice satellites
-are not enabled. For servers that can edit Home Assistant configuration, see
-[remote MCP tools](usage.md#remote-mcp-tools).
-
-The satellite list also applies to Spook. See [Spook tools](usage.md#spook-tools).
-
-![MCP options with Household Notes selected for Copilot but not for write tools, other signed-in users switched off, and no allowed satellites.](images/setup/configure-mcp.png)
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **Conversation model** | No preset; choose a model | Select **Auto**, if available, or a specific model from your Copilot account. Luna- or Haiku-class models are a good starting point for fast, efficient responses. |
+| **AI Task model** | Uses the conversation model at setup | Lets automations use a different model. Later changes to the conversation model do not change the saved AI Task model. |
+| **AI Task timeout (seconds)** | 180 seconds | Sets the AI Task timeout. Assist still has a 60-second timeout. |
+| **Allow control of Assist-exposed devices** | Off | Allows conversations and AI Tasks to use Assist-exposed tools. |
+| **Allow history from all Assist satellites** | Off | Grants read-only history access to all current and future registered satellites. Enable it only if you trust every endpoint. |
+| **Assist satellites allowed to read history** | None selected | Gives selected, registered satellites read-only access to history for currently Assist-exposed entities when no Home Assistant user is linked. This trusts the endpoint, not the speaker. |
+| **Enable shared memory** | Off | Remembers household facts in Home Assistant for all callers of this conversation agent. Memory is not private per user, and AI Tasks do not use it. |
+| **Allow Home Assistant administrator tools** | Off | Lets administrators use conversations and data tasks to access logs, history, and configuration, or perform administrative actions. Access is not limited to Assist-exposed entities. |
+| **Additional instructions** | Blank | Adds literal instructions for conversations, such as "Keep replies brief and use Celsius." AI Tasks use the instructions supplied by each action. |
 
 For camera or image analysis, choose an AI Task model with vision support.
 Supported image formats and the number of images per request vary by model.
 Native image generation uses the account's available image model, not either
 of these chat-model selections.
 
-Additional instructions are literal text, not Home Assistant templates. If you
-enable device control or satellite history, review which entities you have
-exposed to Assist. Satellite history is read-only and independently configurable
-from device control. See [voice satellite history](usage.md#voice-satellite-history)
-for its retention limits and endpoint trust implications.
-Administrator tools can access more than those entities, including potentially
-sensitive logs and configuration. The integration does not add an extra
-confirmation step before actions.
+If you enable device control or satellite history, review which entities you
+have exposed to Assist. Those settings are independent. See
+[voice satellite history](usage.md#voice-satellite-history) for retention
+limits and endpoint trust implications. Administrator tools can access more
+than Assist-exposed entities, including potentially sensitive logs and
+configuration. The integration does not add an extra confirmation step before
+actions.
+
+Shared memory is not suitable for secrets or information meant for only one
+household member. Disabling it retains saved facts; re-enabling restores them.
+See [shared memory](usage.md#shared-memory) for examples, capacity, and deletion
+limits.
+
+### MCP and Spook settings
+
+The MCP server and signed-in user settings appear when Home Assistant's
+[Model Context Protocol integration](https://www.home-assistant.io/integrations/mcp/)
+has registered a server, or when Copilot has a saved server selection. Spook
+has a separate switch. The satellite list appears when either set of tools
+can be configured.
+
+![MCP options with Household Notes selected for read-only access and no grants for writes, other signed-in users, or satellites.](images/setup/configure-mcp.png)
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| **MCP servers available to Copilot** | None selected | Lets administrators use the selected servers' read-only tools in conversations and data tasks. Access is not limited to Assist-exposed entities. |
+| **MCP servers allowed to use write tools** | None selected | Also allows tools that the selected server does not mark as read-only. These tools can change data on the remote service. |
+| **Allow other signed-in users to use MCP tools** | Off | Lets signed-in users who are not administrators use the selected MCP servers. |
+| **Allow Spook tools** | Off | Lets administrators use [Spook](https://spook.boo/ai-agents) tools in conversations and data tasks when Spook's AI API is available. Spook decides which tools exist; access is not limited to Assist-exposed entities. |
+| **Assist satellites allowed to use MCP and Spook tools** | None selected | Lets conversations without a signed-in user from selected, registered satellites use allowed MCP tools (including any write tools you grant) and, if enabled, read-only Spook tools that do not access people. This trusts the endpoint, not the speaker. AI Tasks without a signed-in user get neither. |
+
+See [remote MCP tools](usage.md#remote-mcp-tools) and
+[Spook tools](usage.md#spook-tools) for details.
+
+### Save your settings
 
 Select **Submit** to save. When Home Assistant shows **Success**, select
 **Finish**.
@@ -154,11 +162,6 @@ Select **Submit** to save. When Home Assistant shows **Success**, select
 You can change these settings later under
 **Settings > Devices & services > GitHub Copilot > Configure** (the gear icon
 beside the integration entry).
-
-Shared memory is not suitable for secrets or information meant for only one
-household member. Disabling it retains saved facts; re-enabling restores them.
-See [shared memory](usage.md#shared-memory) for examples, capacity, and deletion
-limits.
 
 An AI Task entity appears alongside the conversation entity without another
 sign-in. It normally uses `ai_task.github_copilot`; use the actual entity ID shown
