@@ -233,9 +233,8 @@ def _load_real_spook_tools():
             except ModuleNotFoundError as err:
                 # Only Supervisor tools require this dependency; other import
                 # failures must fail the contract test instead of hiding tools.
-                if (
-                    err.name != "aiohasupervisor"
-                    or not relative.startswith("ectoplasms/hassio/tools/")
+                if err.name != "aiohasupervisor" or not relative.startswith(
+                    "ectoplasms/hassio/tools/"
                 ):
                     raise
 
