@@ -4889,6 +4889,27 @@ async def test_a_large_spook_catalog_is_deferred_behind_tool_search(setup, monke
     await assert_clean(setup)
 
 
+async def test_combined_mcp_and_spook_catalogs_share_eager_threshold(
+    setup, monkeypatch
+):
+    notes = mcp_api(
+        tools=[mcp_tool(f"note_{index}", read_only=True) for index in range(9)]
+    )
+    api = spook_api([spook_tool(f"tool_{index}") for index in range(9)])
+    enable_spook(setup, monkeypatch, api)
+    register_apis(setup, monkeypatch, notes, api)
+    select_mcp(setup, "mcp-notes")
+    set_caller(setup, is_admin=True)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    remote = [tool for tool in observed if tool.name.startswith(("mcp_", "spook__"))]
+    assert len(remote) == 18
+    assert {tool.defer for tool in remote} == {"auto"}
+    assert all(tool.defer == "never" for tool in observed if tool not in remote)
+    await assert_clean(setup)
+
+
 async def test_spook_calls_are_rechecked_and_results_are_bounded(setup, monkeypatch):
     big = {"rows": ["x" * 1000 for _ in range(100)]}
     api = spook_api([spook_tool("first"), spook_tool("big"), spook_tool("last")])

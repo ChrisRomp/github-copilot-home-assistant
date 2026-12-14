@@ -250,6 +250,72 @@ def _load_real_spook_tools():
     ]
 
 
+async def test_real_spook_api_filters_settings_and_dispatches_offered_tools(
+    tmp_path, monkeypatch
+):
+    from homeassistant.helpers import llm
+
+    from custom_components.github_copilot.spook_tools import (
+        SPOOK_FULL,
+        _binding,
+        async_call_spook_tool,
+        async_spook_tools,
+    )
+
+    _load_real_spook_tools()
+    base = importlib.import_module("custom_components.spook.llm_tools.base")
+    list_tool = importlib.import_module(
+        "custom_components.spook.ectoplasms.zone.tools.list_zones"
+    ).SpookTool
+    write_tool = importlib.import_module(
+        "custom_components.spook.ectoplasms.zone.tools.create_zone"
+    ).SpookTool
+    hass, admin, _, _ = await _real_hass(tmp_path)
+    hass.config.components.add("zone")
+    hass.data[base.DATA_TOOLS] = [list_tool, write_tool]
+    agent_tools = SimpleNamespace(
+        groups_off=frozenset(),
+        tools_off=frozenset(),
+        look_only=False,
+        instructions="",
+    )
+    monkeypatch.setattr(
+        base,
+        "async_get_settings",
+        lambda _hass: SimpleNamespace(agent_tools=agent_tools),
+    )
+    api = base.SpookAPI(hass=hass, id="spook", name="Spook", requires_admin=True)
+    unregister = llm.async_register_api(hass, api)
+
+    async def caller_access():
+        return SPOOK_FULL
+
+    try:
+        # The real API applies Spook's settings before the integration receives
+        # its catalog. Disabled tools never become SDK bindings.
+        agent_tools.tools_off = frozenset({write_tool.name})
+        spook = await async_spook_tools(hass, _llm_context(admin.id), SPOOK_FULL)
+        assert spook is not None
+        assert [binding.tool.name for binding in spook.bindings] == [list_tool.name]
+
+        dispatched = AsyncMock(return_value=llm.ToolResult(data={"ok": True}))
+        monkeypatch.setattr(list_tool, "_async_run", dispatched)
+        result = await async_call_spook_tool(
+            hass,
+            lambda: {"enable_spook_api": True},
+            spook,
+            _binding(spook.bindings[0].tool, spook.instance),
+            {},
+            "call-1",
+            caller_access,
+        )
+        assert result["ok"] is True
+        dispatched.assert_awaited_once()
+    finally:
+        unregister()
+        await hass.async_stop()
+
+
 async def test_real_spook_refuses_everything_the_integration_does_not_offer(tmp_path):
     from custom_components.github_copilot.spook_tools import (
         SPOOK_FULL,

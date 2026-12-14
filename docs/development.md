@@ -511,8 +511,10 @@ calls the owning instance.
   `disabled` and `spook_unavailable` statuses are reported as such, not as caller
   denial.
 - Spook has more than 200 tools, so a set over `MCP_EAGER_TOOLS` or
-  `MCP_EAGER_DEFINITION_BYTES` uses `defer="auto"` like MCP. Results are cut by
-  the MCP bound (`MCP_MAX_RESULT_BYTES`) with the error name `spook_tool_error`.
+  `MCP_EAGER_DEFINITION_BYTES` uses `defer="auto"` like MCP. MCP and Spook
+  share the eager threshold: if their combined count or serialized definition
+  size exceeds it, both remote catalogs are deferred. Results are cut by the
+  MCP bound (`MCP_MAX_RESULT_BYTES`) with the error name `spook_tool_error`.
 - Tests: `tests/test_spook_tools.py` runs a fake admin-only `SpookAPI` through
   real HA. Set `HA_COPILOT_SPOOK_SRC` to a checkout of `frenck/spook` to also
   check, for every loadable tool and caller, that what is offered equals what

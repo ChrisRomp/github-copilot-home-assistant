@@ -85,6 +85,8 @@ from .const import (
     ISSUE_TASK_MODEL_UNAVAILABLE,
     MAX_ACTIVE_SESSIONS,
     MAX_CONCURRENT_TURNS,
+    MCP_EAGER_DEFINITION_BYTES,
+    MCP_EAGER_TOOLS,
     MCP_TASK_DENIED_PROMPT,
     MCP_WRITE_TIMEOUT_NOTICE,
     MEMORY_FORGET_TOOL,
@@ -130,7 +132,6 @@ from .mcp_tools import (
     async_mcp_bindings,
     async_mcp_caller_status,
     mcp_request_notice,
-    mcp_tools_deferred,
     selected_mcp_servers,
 )
 from .memory import MemoryManager, render_reference
@@ -156,7 +157,6 @@ from .spook_tools import (
     async_spook_tools,
     spook_context_result,
     spook_request_notice,
-    spook_tools_deferred,
 )
 
 if TYPE_CHECKING:
@@ -2545,14 +2545,19 @@ class ConversationBackend:
                 skip_permission=True,
             )
         )
-        # Only a large MCP or Spook tool set is deferred; integration tools always load.
-        deferred = (
-            {binding.sdk_name for binding in mcp_tools}
-            if mcp_tools and mcp_tools_deferred(mcp_tools)
-            else set()
+        # MCP and Spook share one prompt budget: individually small catalogs
+        # can exceed the eager limit together. Integration tools always load.
+        remote_bindings = [*(mcp_tools or ())]
+        if spook_tools:
+            remote_bindings.extend(spook_tools.bindings)
+        defer_remote = bool(remote_bindings) and (
+            len(remote_bindings) > MCP_EAGER_TOOLS
+            or sum(binding.definition_bytes for binding in remote_bindings)
+            > MCP_EAGER_DEFINITION_BYTES
         )
-        if spook_tools and spook_tools_deferred(spook_tools):
-            deferred |= {binding.sdk_name for binding in spook_tools.bindings}
+        deferred = (
+            {binding.sdk_name for binding in remote_bindings} if defer_remote else set()
+        )
         for tool in tools:
             tool.defer = "auto" if tool.name in deferred else "never"
         return tools
