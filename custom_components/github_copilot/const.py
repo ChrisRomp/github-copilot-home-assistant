@@ -58,7 +58,7 @@ SPOOK_PLACEHOLDERS = {"spook_docs_url": "https://spook.boo/ai-agents"}
 # Spook has hundreds of tools, a few with large schemas; the SDK defers them.
 SPOOK_MAX_TOOLS = 512
 SPOOK_MAX_INSPECTED = 1024
-SPOOK_MAX_PROMPT = 8_000
+SPOOK_MAX_PROMPT = 8_000  # serialized bytes
 SPOOK_MAX_SCHEMA_BYTES = 16_000
 MEMORY_MAX_FACTS = 50
 MEMORY_MAX_TEXT = 300

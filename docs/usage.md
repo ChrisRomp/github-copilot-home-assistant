@@ -141,8 +141,9 @@ ones it needs instead of loading them all. If some tools cannot be offered
 because they are unsupported or over the limits, Copilot is told how many were
 skipped. Results larger than 16 KB are cut short and marked as incomplete.
 Administrators also give Copilot the guidance Spook writes for its tools,
-including the instructions you set in Spook's AI agent settings. Satellites do
-not get it, because it covers tools they cannot use.
+including the instructions you set in Spook's AI agent settings. It is cut at
+8 KB and marked incomplete if it is longer. Satellites do not get it, because it
+covers tools they cannot use.
 
 A failed Spook action may already have taken effect, so Copilot is told to check
 before it repeats one. Details of Spook errors are not passed on or logged.

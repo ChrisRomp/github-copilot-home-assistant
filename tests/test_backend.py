@@ -5136,6 +5136,49 @@ async def test_only_administrators_can_read_spooks_instructions(
     await assert_clean(setup)
 
 
+async def test_long_spook_instructions_are_cut_by_bytes_and_marked_incomplete(
+    setup, monkeypatch
+):
+    api = spook_api([spook_tool("look")])
+    # Escaping multiplies control characters in the serialized result.
+    api.instance.api_prompt = "House rule. " + "\x01" * 5000 + "Owner note."
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+
+    _, results = await call_tools(
+        setup, [("get_context", {"section": "spook_api"})], lambda: turn(setup)
+    )
+
+    payload = json.loads(results["get_context"].text_result_for_llm.split("\n\n", 1)[1])
+    assert len(json.dumps(payload).encode()) <= 8_000
+    assert payload["content"].startswith("House rule.")
+    assert "Incomplete" in payload["content"]
+    assert "Owner note." not in payload["content"]
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_unserializable_spook_results_keep_the_write_warning(
+    setup, monkeypatch, read_only
+):
+    circular: dict = {}
+    circular["self"] = circular
+    api = spook_api(
+        [spook_tool("act", read_only=read_only)],
+        return_value=SimpleNamespace(data=circular, error=False),
+    )
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+
+    _, results = await call_tools(setup, [("act", {})], lambda: turn(setup))
+
+    payload = json.loads(results["act"].text_result_for_llm.split("\n\n", 1)[1])
+    assert payload["error"] == "result_serialization_failed"
+    assert "MCP" not in payload["error_text"]
+    assert ("may already have completed" in payload["error_text"]) is (not read_only)
+    await assert_clean(setup)
+
+
 async def test_ai_tasks_say_when_spook_itself_is_unavailable(setup, monkeypatch):
     setup.entry.options["enable_spook_api"] = True
     register_apis(setup, monkeypatch)

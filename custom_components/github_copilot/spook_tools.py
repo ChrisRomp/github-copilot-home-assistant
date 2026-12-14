@@ -58,6 +58,11 @@ SPOOK_LOOK_ONLY = "look_only"
 CALLER_NOT_ALLOWED = "Spook tools are not available for this request."
 SPOOK_DISABLED = "Spook tools are disabled for this agent."
 SPOOK_UNAVAILABLE = "Spook is unavailable in Home Assistant."
+SPOOK_CONTEXT_SOURCE = "spook_api"
+PROMPT_TRUNCATED = (
+    "\n[Incomplete: Spook's guidance was cut because it exceeds the integration's "
+    "limit.]"
+)
 TOOL_NOT_ALLOWED = "This Spook tool is not available for this request."
 CALL_FAILED = "The Spook tool could not complete this request."
 INVALID_ARGUMENTS = "The arguments are not valid for this Spook tool."
@@ -176,6 +181,30 @@ def _binding(tool: Any, instance: Any) -> SpookToolBinding | None:
     return SpookToolBinding(name, tool, description or name, parameters, size)
 
 
+def spook_context_result(prompt: str) -> dict[str, str]:
+    """Return the context-tool result for Spook's guidance."""
+    return {"source": SPOOK_CONTEXT_SOURCE, "content": prompt}
+
+
+def _bounded_prompt(text: str) -> str:
+    """Fit the serialized context result in SPOOK_MAX_PROMPT bytes, and say so."""
+
+    def size(content: str) -> int:
+        return len(json.dumps(spook_context_result(content)).encode())
+
+    if size(text) <= SPOOK_MAX_PROMPT:
+        return text
+    cut = len(text)
+    while cut > 0:
+        candidate = text[:cut] + PROMPT_TRUNCATED
+        used = size(candidate)
+        if used <= SPOOK_MAX_PROMPT:
+            return candidate
+        # Escaping can multiply the size, so shrink in proportion to the overflow.
+        cut = min(cut - 1, cut * SPOOK_MAX_PROMPT // used - 8)
+    return PROMPT_TRUNCATED
+
+
 async def async_spook_tools(
     hass: HomeAssistant, llm_context: Any, access: str
 ) -> SpookTools | None:
@@ -210,7 +239,7 @@ async def async_spook_tools(
     # The prompt names tools and carries the owner's instructions. It is written
     # for everything Spook hands an administrator, so only they get it.
     prompt = (
-        str(getattr(instance, "api_prompt", "") or "")[:SPOOK_MAX_PROMPT]
+        _bounded_prompt(str(getattr(instance, "api_prompt", "") or ""))
         if access == SPOOK_FULL
         else ""
     )
@@ -290,7 +319,12 @@ async def async_call_spook_tool(
         }
     elif "error" in data:
         data = {"result": data}
-    return _bounded(data, "spook_tool_error")
+    # An unserializable result may still follow a write that took effect.
+    return _bounded(
+        data,
+        "spook_tool_error",
+        CALL_FAILED + ("" if read_only else MAY_HAVE_COMPLETED),
+    )
 
 
 def spook_tools_deferred(spook: SpookTools) -> bool:

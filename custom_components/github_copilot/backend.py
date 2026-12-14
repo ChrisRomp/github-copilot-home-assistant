@@ -154,6 +154,7 @@ from .spook_tools import (
     async_call_spook_tool,
     async_spook_caller_status,
     async_spook_tools,
+    spook_context_result,
     spook_request_notice,
     spook_tools_deferred,
 )
@@ -896,10 +897,7 @@ class ConversationBackend:
                                     raise HomeAssistantError(
                                         "Spook instructions are unavailable."
                                     )
-                                tool_result = {
-                                    "source": "spook_api",
-                                    "content": spook.prompt,
-                                }
+                                tool_result = spook_context_result(spook.prompt)
                             else:
                                 tool_result = self._context_tool_result(
                                     arguments, user_input, chat_log

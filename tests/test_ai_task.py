@@ -63,6 +63,11 @@ TOOL_MODES = {
         "enable_home_assistant_api": False,
         "mcp_servers": ["mcp-notes"],
     },
+    "spook_only": {
+        "enable_device_control": False,
+        "enable_home_assistant_api": False,
+        "enable_spook_api": True,
+    },
 }
 
 
