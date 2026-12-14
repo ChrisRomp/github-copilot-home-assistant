@@ -5,6 +5,8 @@ import inspect
 import json
 import logging
 import os
+import subprocess
+import sys
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, create_autospec
@@ -19,6 +21,192 @@ pytestmark = pytest.mark.skipif(
     os.environ.get("HA_COPILOT_HA_TESTS") != "1",
     reason="Requires the full pinned Home Assistant dependencies",
 )
+
+
+@pytest.mark.parametrize("module", ["backend", "mcp_tools"])
+def test_real_validator_import_order(module, tmp_path):
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import importlib, runpy, sys; "
+                "import voluptuous as original; "
+                "importlib.import_module('custom_components.github_copilot.'"
+                " + sys.argv[1]); "
+                "runpy.run_path(sys.argv[2])['_validator_import_order_contract']"
+                "(sys.argv[1], original, sys.argv[3])"
+            ),
+            module,
+            __file__,
+            str(tmp_path),
+        ],
+        check=True,
+        text=True,
+        timeout=60,
+    )
+
+
+def _validator_import_order_contract(module, original, path):
+    import probatio
+    from homeassistant.components.conversation import ConversationInput
+    from homeassistant.components.conversation.chat_log import ChatLog
+    from homeassistant.core import Context, HomeAssistant
+    from homeassistant.helpers import llm
+
+    from custom_components.github_copilot import backend, mcp_tools
+
+    target = backend if module == "backend" else mcp_tools
+    assert original.Invalid is not probatio.Invalid
+    assert target.vol.Invalid is original.Invalid
+    assert target.probatio.Invalid is probatio.Invalid
+
+    async def exercise():
+        hass = HomeAssistant(path)
+        try:
+            for exception_type in (original.Invalid, probatio.Invalid):
+                if module == "backend":
+
+                    class FailingTool(llm.Tool):
+                        name = "example__action"
+                        description = "Action"
+
+                        async def async_call(
+                            self, hass, tool_input, llm_context, _error=exception_type
+                        ):
+                            raise _error("private validation detail")
+
+                    user = ConversationInput(
+                        text="Test action",
+                        context=Context(user_id="user"),
+                        conversation_id="conversation",
+                        device_id=None,
+                        satellite_id=None,
+                        language="en",
+                        agent_id="conversation.github_copilot",
+                    )
+                    api = llm.APIInstance(
+                        api=SimpleNamespace(hass=hass, id="assist"),
+                        api_prompt="",
+                        llm_context=user.as_llm_context("github_copilot"),
+                        tools=[FailingTool()],
+                        custom_serializer=llm.selector_serializer,
+                    )
+                    session = create_autospec(CopilotSession, instance=True)
+                    session.session_id = "sdk-session"
+                    session.on.return_value = Mock()
+                    session.rpc = SimpleNamespace(
+                        options=SimpleNamespace(update=AsyncMock())
+                    )
+                    agent = backend.ConversationBackend(
+                        hass,
+                        SimpleNamespace(
+                            entry_id="entry",
+                            data={"auth_method": "pat"},
+                            options={
+                                "model": "gpt-6-luna",
+                                "enable_device_control": True,
+                            },
+                        ),
+                        SimpleNamespace(
+                            create_session=AsyncMock(return_value=session),
+                            delete_session=AsyncMock(),
+                        ),
+                        AsyncMock(),
+                        AsyncMock(return_value=[SimpleNamespace(id="gpt-6-luna")]),
+                        access_token_getter=AsyncMock(return_value="test-only"),
+                    )
+                    results = []
+
+                    async def send(*args, _session=session, _results=results, **kwargs):
+                        tool = _session.set_tools.await_args.args[0][0]
+                        _results.append(
+                            await tool.handler(
+                                ToolInvocation(
+                                    tool_name=tool.name,
+                                    tool_call_id="call",
+                                    arguments={},
+                                )
+                            )
+                        )
+                        return SimpleNamespace(
+                            data=AssistantMessageData(content="Done.", message_id="m")
+                        )
+
+                    session.send_and_wait.side_effect = send
+                    try:
+                        await agent.async_handle_message(
+                            user.agent_id,
+                            user,
+                            ChatLog(hass, "conversation", llm_api=api),
+                        )
+                        assert len(results) == 1
+                        assert results[0].result_type == "failure"
+                        payload = json.loads(
+                            results[0].text_result_for_llm.split("\n\n", 1)[1]
+                        )
+                        assert payload["error"] == "tool_execution_failed"
+                        assert "may already have completed" in payload["error_text"]
+                        assert "private validation detail" not in str(payload)
+                    finally:
+                        await agent.async_stop()
+                else:
+
+                    class ModelContextProtocolAPI:
+                        pass
+
+                    ModelContextProtocolAPI.__module__ = "homeassistant.components.mcp"
+                    api = ModelContextProtocolAPI()
+                    api.id = "mcp-test"
+                    api.coordinator = SimpleNamespace(
+                        config_entry=SimpleNamespace(entry_id="mcp-entry")
+                    )
+                    options = {
+                        "mcp_servers": [api.id],
+                        "mcp_write_servers": [api.id],
+                        "mcp_server_entries": {api.id: "mcp-entry"},
+                    }
+                    with pytest.MonkeyPatch.context() as monkeypatch:
+                        monkeypatch.setattr(
+                            llm, "async_get_apis", lambda hass, _api=api: [_api]
+                        )
+                        for read_only in (True, False):
+                            instance = SimpleNamespace(
+                                async_call_tool=AsyncMock(
+                                    side_effect=exception_type(
+                                        "private validation detail"
+                                    )
+                                )
+                            )
+                            binding = mcp_tools.McpToolBinding(
+                                sdk_name="mcp_test",
+                                api_id=api.id,
+                                api=api,
+                                instance=instance,
+                                tool=SimpleNamespace(name="action"),
+                                read_only=read_only,
+                                description="",
+                                parameters={},
+                                definition_bytes=0,
+                            )
+                            result = await mcp_tools.async_call_mcp_tool(
+                                hass,
+                                lambda _options=options: _options,
+                                binding,
+                                {},
+                                "call",
+                                AsyncMock(return_value=True),
+                            )
+                            assert result["error"] == "mcp_invalid_arguments"
+                            assert "private validation detail" not in str(result)
+                            assert (
+                                "may already have completed" in result["error_text"]
+                            ) is not read_only
+                            instance.async_call_tool.assert_awaited_once()
+        finally:
+            await hass.async_stop()
+
+    asyncio.run(exercise())
 
 
 def test_real_ha_satellite_and_recorder_history_contract():
@@ -784,6 +972,12 @@ async def test_real_live_context_filters_exposed_entities_without_promoting_data
         await run()
         assert results[1].result_type == "failure"
         assert "PRIVATE_VALUE" not in results[1].text_result_for_llm
+        filters = {"name": {"private": "invalid value"}}
+        await run()
+        assert results[2].result_type == "failure"
+        assert "tool_execution_failed" in results[2].text_result_for_llm
+        assert "may already have completed" in results[2].text_result_for_llm
+        assert "invalid value" not in results[2].text_result_for_llm
         if task_mode:
             assert get_api.await_args.args[1] == ["assist"]
             assert get_api.await_args.args[2].assistant == "conversation"
@@ -956,6 +1150,13 @@ async def test_real_administrator_tools_read_logs_and_call_actions(
                 "ha__example__admin_write",
             } <= tools.keys()
             assert ("ha__example__assist_write" in tools) is device_control
+            action = tools["ha__homeassistant__call_action"]
+            invalid = await action.handler(
+                ToolInvocation(tool_name=action.name, tool_call_id="bad", arguments={})
+            )
+            assert invalid.result_type == "failure"
+            assert "tool_execution_failed" in invalid.text_result_for_llm
+            assert "may already have completed" in invalid.text_result_for_llm
             calls_to_make = [
                 ("ha__system_log__get_entries", {"logger": "example"}),
                 ("ha__homeassistant__call_action", {"action": "example.admin_action"}),

@@ -201,7 +201,10 @@ async def test_real_spook_api_is_admin_only_so_access_is_decided_by_the_integrat
         unregister()
         with pytest.raises(HomeAssistantError, match=SPOOK_UNAVAILABLE):
             await call(full, change, SPOOK_FULL)
-        assert await status(admin.id) == "spook_unavailable"
+        # Losing the API does not change who can access the chat's history.
+        assert await status(admin.id) == SPOOK_FULL
+        assert await status(member.id) == "user_not_allowed"
+        assert await offered(admin.id, SPOOK_FULL) == (None, [])
 
         # Another integration that borrows the ID and class name is not Spook.
         class SpookAPI(llm.API):

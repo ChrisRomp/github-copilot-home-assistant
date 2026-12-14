@@ -139,9 +139,12 @@ does not grant additional tools; the caller and tool limits above still apply.
 
 Spook's own settings still apply, such as look-only mode or tools you switched
 off. The integration checks the caller and the option again before each call.
-If Spook unloads or you turn the option off, new calls fail and chat and device
-control keep working. Spook has hundreds of tools, so Copilot searches for the
-ones it needs instead of loading them all. If some tools cannot be offered
+If Spook is temporarily unavailable, chat and device control keep working.
+When Spook returns, Copilot can use its tools again without losing the messages
+you exchanged during the outage. Turning the option off stops new Spook calls.
+
+Spook has hundreds of tools, so Copilot searches for the ones it needs
+instead of loading them all. If some tools cannot be offered
 because they are unsupported or over the limits, Copilot is told how many were
 skipped. Results larger than 16 KB are cut short and marked as incomplete.
 Administrators also give Copilot the guidance Spook writes for its tools,
@@ -223,9 +226,9 @@ If you remove a server from the Model Context Protocol integration and add it
 again, select it again in the GitHub Copilot settings. Its earlier permissions
 do not apply to the new entry.
 
-If a write fails, or a conversation times out after sending it, the remote
-service may already have applied the change. Check the automation, script,
-helper, or other target before asking Copilot to try again.
+If a write fails, its result cannot be read, or a conversation times out after
+sending it, the remote service may already have applied the change. Check the
+automation, script, helper, or other target before asking Copilot to try again.
 A server's tool list can change while Home Assistant runs; each new request uses
 the current list.
 

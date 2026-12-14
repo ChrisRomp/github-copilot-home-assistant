@@ -10,6 +10,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, create_autospec
 
+import probatio
 import pytest
 import voluptuous as vol
 from copilot._jsonrpc import JsonRpcError
@@ -3199,6 +3200,33 @@ def action_api(*, tool_name="action", **kwargs):
     )
 
 
+@pytest.mark.parametrize("exception_type", [vol.Invalid, probatio.Invalid])
+async def test_ha_validation_failure_warns_about_completed_actions(
+    setup, exception_type
+):
+    setup.entry.options["enable_device_control"] = True
+    actions = []
+
+    async def action(_tool_input):
+        actions.append("completed")
+        raise exception_type("private validation detail")
+
+    setup.chat.llm_api = action_api(side_effect=action)
+    _, results = await call_tools(setup, [("action", {})], lambda: turn(setup))
+
+    assert actions == ["completed"]
+    setup.chat.llm_api.async_call_tool.assert_awaited_once()
+    setup.session.send_and_wait.assert_awaited_once()
+    result = results["action"]
+    assert result.result_type == "failure"
+    payload = json.loads(result.text_result_for_llm.split("\n\n", 1)[1])
+    assert payload["error"] == "tool_execution_failed"
+    assert "may already have completed" in payload["error_text"]
+    assert "Do not repeat" in payload["error_text"]
+    assert "private validation detail" not in result.text_result_for_llm
+    await assert_clean(setup)
+
+
 @pytest.mark.parametrize(
     ("supported", "is_admin", "enabled", "expected_status"),
     [
@@ -4616,6 +4644,39 @@ async def test_mcp_failed_write_calls_warn_they_may_have_completed(
     await assert_clean(setup)
 
 
+@pytest.mark.parametrize("read_only", [True, False])
+@pytest.mark.parametrize("failure", ["serialization", "validation"])
+async def test_mcp_result_failures_keep_the_write_warning(
+    setup, monkeypatch, read_only, failure
+):
+    import probatio
+
+    circular: dict = {}
+    circular["self"] = circular
+    notes = mcp_api(
+        tools=[mcp_tool("act", read_only=read_only)],
+        return_value=SimpleNamespace(data=circular, error=False),
+    )
+    if failure == "validation":
+        notes.instance.async_call_tool.side_effect = probatio.Invalid("private detail")
+    register_apis(setup, monkeypatch, notes)
+    select_mcp(setup, "mcp-notes", write=["mcp-notes"])
+
+    _, results = await call_tools(setup, [("act", {})], lambda: turn(setup))
+
+    notes.instance.async_call_tool.assert_awaited_once()
+    assert results["act"].result_type == "failure"
+    payload = json.loads(results["act"].text_result_for_llm.split("\n\n", 1)[1])
+    assert payload["error"] == (
+        "mcp_invalid_arguments"
+        if failure == "validation"
+        else "result_serialization_failed"
+    )
+    assert "private detail" not in payload["error_text"]
+    assert ("may already have completed" in payload["error_text"]) is (not read_only)
+    await assert_clean(setup)
+
+
 @pytest.mark.parametrize("failed", [False, True])
 async def test_mcp_remote_error_field_does_not_mark_success_as_failure(
     setup, monkeypatch, failed
@@ -4861,10 +4922,93 @@ async def test_spook_tools_are_off_unless_enabled_and_installed(setup, monkeypat
     register_apis(setup, monkeypatch)
     observed, _ = await call_tools(setup, [], lambda: turn(setup))
     assert not spook_names(observed)
-    assert "no Spook tools are provided" in json.dumps(
+    assert "Spook is unavailable" in setup.session.send_and_wait.await_args.args[0]
+    assert "Allow Spook tools: enabled." in json.dumps(
         setup.client.create_session.await_args.kwargs["system_message"]
     )
-    setup.session.send_and_wait.assert_awaited()
+    register_apis(setup, monkeypatch, api)
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+    assert spook_names(observed) == {"spook__look"}
+    assert setup.client.create_session.await_count == 2  # Disabled, then enabled.
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("outage", ["unregistered", "discovery_failure"])
+@pytest.mark.parametrize("satellite", [False, True])
+async def test_spook_outage_keeps_the_chat_and_refreshes_tools(
+    setup, monkeypatch, outage, satellite
+):
+    api = spook_api([spook_tool("before")])
+    enable_spook(setup, monkeypatch, api, mcp_satellites=["reg-kitchen"])
+    if satellite:
+        setup.user = satellite_request()
+    else:
+        set_caller(setup, is_admin=True)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+    assert spook_names(observed) == {"spook__before"}
+    if outage == "unregistered":
+        register_apis(setup, monkeypatch)
+    else:
+        api.async_get_api_instance = AsyncMock(side_effect=RuntimeError("private"))
+    setup.user.text = "During the outage"
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+    assert not spook_names(observed)
+    sent = setup.session.send_and_wait.await_args
+    assert "Spook is unavailable" in sent.args[0]
+    assert "private" not in sent.args[0]
+    assert sent.kwargs["display_prompt"] == setup.user.text
+
+    restored = spook_api([spook_tool("after"), spook_tool("write", read_only=False)])
+    register_apis(setup, monkeypatch, restored)
+    setup.user.text = "After recovery"
+    observed, _ = await call_tools(setup, [("after", {})], lambda: turn(setup))
+    assert spook_names(observed) == (
+        {"spook__after"} if satellite else {"spook__after", "spook__write"}
+    )
+    restored.instance.async_call_tool.assert_awaited_once()
+    assert setup.session.send_and_wait.await_args.args[0] == setup.user.text
+    setup.client.create_session.assert_awaited_once()
+    await assert_clean(setup)
+
+
+async def test_spook_outage_still_isolates_revoked_caller(setup, monkeypatch):
+    enable_spook(setup, monkeypatch, spook_api([spook_tool("look")]))
+    set_caller(setup, is_admin=True)
+    await turn(setup)
+    register_apis(setup, monkeypatch)
+    await turn(setup)
+    setup.client.create_session.assert_awaited_once()
+
+    set_caller(setup, is_admin=False)
+    await turn(setup)
+    assert setup.client.create_session.await_count == 2
+    assert "only work for Home Assistant administrators" in json.dumps(
+        setup.client.create_session.await_args.kwargs["system_message"]
+    )
+    await assert_clean(setup)
+
+
+async def test_spook_unload_after_discovery_does_not_abort_chat_turn(
+    setup, monkeypatch
+):
+    api = spook_api([spook_tool("look")])
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+
+    async def unload_after_discovery(_tools):
+        register_apis(setup, monkeypatch)
+
+    setup.session.set_tools.side_effect = unload_after_discovery
+    _, results = await call_tools(setup, [("look", {})], lambda: turn(setup))
+
+    assert results["look"].result_type == "failure"
+    payload = json.loads(results["look"].text_result_for_llm.split("\n\n", 1)[1])
+    assert payload == {
+        "error": "_HomeAssistantError",
+        "error_text": "Spook is unavailable in Home Assistant.",
+    }
+    setup.session.send_and_wait.assert_awaited_once()
     await assert_clean(setup)
 
 
@@ -4997,10 +5141,13 @@ async def test_a_satellite_loses_spook_tools_when_its_access_is_revoked(
     await assert_clean(setup)
 
 
+@pytest.mark.parametrize("available", [True, False])
 async def test_spook_access_lost_before_send_blocks_a_cached_session(
-    setup, monkeypatch
+    setup, monkeypatch, available
 ):
     enable_spook(setup, monkeypatch, spook_api([spook_tool("look")]))
+    if not available:
+        register_apis(setup, monkeypatch)
     setup.module.async_spook_caller_status = AsyncMock(
         side_effect=["full", "user_not_allowed"]
     )
@@ -5237,6 +5384,37 @@ async def test_only_administrators_can_read_spooks_instructions(
 
     text = results["get_context"].text_result_for_llm
     assert ("House rule" in text) is (caller == "admin")
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_context_does_not_expose_spook_instructions_after_api_changes(
+    setup, monkeypatch, replacement
+):
+    api = spook_api([spook_tool("look")])
+    api.instance.api_prompt = "Stale owner instructions."
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+    replacement_api = spook_api([spook_tool("look")])
+    replacement_api.instance.api_prompt = "Replacement instructions."
+
+    async def change_registration(_tools):
+        apis = (replacement_api,) if replacement else ()
+        register_apis(setup, monkeypatch, *apis)
+
+    setup.session.set_tools.side_effect = change_registration
+    _, results = await call_tools(
+        setup,
+        [("get_context", {"section": "spook_api"})],
+        lambda: turn(setup),
+    )
+
+    text = results["get_context"].text_result_for_llm
+    assert results["get_context"].result_type == "failure"
+    assert "Spook instructions are unavailable" in text
+    assert "Stale owner instructions" not in text
+    assert "Replacement instructions" not in text
+    setup.session.send_and_wait.assert_awaited_once()
     await assert_clean(setup)
 
 

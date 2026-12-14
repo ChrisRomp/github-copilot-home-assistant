@@ -119,11 +119,9 @@ async def async_spook_caller_status(
     satellite_id: str | None = None,
     is_task: bool = False,
 ) -> str:
-    """Return `SPOOK_FULL`, `SPOOK_LOOK_ONLY`, or the reason Spook is unavailable."""
+    """Check caller access independently of Spook's temporary availability."""
     if not options.get(CONF_ENABLE_SPOOK_API):
         return "disabled"
-    if registered_spook_api(hass) is None:
-        return "spook_unavailable"
     ha_context = getattr(context, "context", None)
     user_id = getattr(ha_context, "user_id", None)
     if user_id is not None:
@@ -213,7 +211,7 @@ def _bounded_prompt(text: str) -> str:
 async def async_spook_tools(
     hass: HomeAssistant, llm_context: Any, access: str
 ) -> SpookTools | None:
-    """Collect the tools this caller may use, or None when there are none to offer."""
+    """Collect the caller's catalog, or None if the API is unavailable to them."""
     api = registered_spook_api(hass)
     if api is None or access not in (SPOOK_FULL, SPOOK_LOOK_ONLY):
         return None
@@ -240,7 +238,7 @@ async def async_spook_tools(
         else:
             skipped += 1
     if not bindings and not skipped:
-        return None
+        return SpookTools(api, instance, [])
     # The prompt names tools and carries the owner's instructions. It is written
     # for everything Spook hands an administrator, so only they get it.
     prompt = (
@@ -252,8 +250,13 @@ async def async_spook_tools(
 
 
 def spook_request_notice(spook: SpookTools | None) -> str:
-    """Return fixed integration text with a count only, never tool data."""
-    if spook is None or not spook.skipped:
+    """Report availability or skipped counts without including tool data."""
+    if spook is None:
+        return (
+            "Home Assistant integration notice: Spook is unavailable for this "
+            "request. No Spook tools are provided for this turn."
+        )
+    if not spook.skipped:
         return ""
     return (
         "Home Assistant integration notice: "
@@ -277,8 +280,6 @@ async def async_call_spook_tool(
     access = await caller_access()
     if access == "disabled":
         raise HomeAssistantError(SPOOK_DISABLED)
-    if access == "spook_unavailable":
-        raise HomeAssistantError(SPOOK_UNAVAILABLE)
     if access not in (SPOOK_FULL, SPOOK_LOOK_ONLY):
         raise HomeAssistantError(CALLER_NOT_ALLOWED)
     if not get_options().get(CONF_ENABLE_SPOOK_API):

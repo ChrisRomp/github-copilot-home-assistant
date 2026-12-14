@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from itertools import islice
 from typing import TYPE_CHECKING, Any
 
+import probatio
+import voluptuous as vol
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
 from homeassistant.helpers import llm
 
@@ -45,6 +47,7 @@ CALLER_NOT_ALLOWED = "Remote MCP tools are not available for this request."
 MCP_ALLOWED = "allowed"
 WRITE_DISABLED = "Write tools are disabled for this MCP server."
 CALL_FAILED = "The MCP server could not complete this request."
+INVALID_ARGUMENTS = "The arguments are not valid for this MCP tool."
 REAUTH_REQUIRED = "The MCP server needs to be signed in again in Home Assistant."
 MAY_HAVE_COMPLETED = (
     " The action may already have completed. Check its result before you repeat it."
@@ -424,6 +427,7 @@ async def async_call_mcp_tool(
         raise HomeAssistantError(SERVER_UNAVAILABLE)
     if on_remote_call is not None:
         on_remote_call()
+    write_warning = "" if binding.read_only else MAY_HAVE_COMPLETED
     try:
         result = await binding.instance.async_call_tool(
             llm.ToolInput(
@@ -439,11 +443,15 @@ async def async_call_mcp_tool(
             "MCP tool call failed: category=%s",
             "reauth_required" if reauth else type(err).__name__,
         )
+        if isinstance(err, (vol.Invalid, probatio.Invalid)):
+            return {
+                "error": "mcp_invalid_arguments",
+                "error_text": INVALID_ARGUMENTS + write_warning,
+            }
         # A write may have been applied before the connection or auth failed.
         return {
             "error": "reauth_required" if reauth else "mcp_call_failed",
-            "error_text": (REAUTH_REQUIRED if reauth else CALL_FAILED)
-            + ("" if binding.read_only else MAY_HAVE_COMPLETED),
+            "error_text": (REAUTH_REQUIRED if reauth else CALL_FAILED) + write_warning,
         }
     data = getattr(result, "data", result)
     failed = bool(getattr(result, "error", False))
@@ -460,4 +468,4 @@ async def async_call_mcp_tool(
         }
     elif "error" in data:
         data = {"result": data}
-    return _bounded(data)
+    return _bounded(data, failure_text=CALL_FAILED + write_warning)
