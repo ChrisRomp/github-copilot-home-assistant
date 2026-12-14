@@ -498,7 +498,9 @@ calls the owning instance.
   `async_call_spook_tool` repeats the check on every call, as does the send step.
 - Tools keep Spook's names (`spook__<name>`, at most 35 characters today;
   `_SDK_NAME` accepts 57). A repeated name is skipped. Tools over
-  `SPOOK_MAX_SCHEMA_BYTES` are skipped.
+  `SPOOK_MAX_SCHEMA_BYTES` or `SPOOK_MAX_DESCRIPTION` are skipped rather than
+  silently truncating schemas or tool instructions; oversized descriptions count
+  toward the incomplete-catalog notice.
 - `async_spook_tools` converts at most `SPOOK_MAX_INSPECTED` tools and keeps
   `SPOOK_MAX_TOOLS`. Everything else the caller may use is counted in `skipped`
   and reported by `spook_request_notice` (a count only, even with no tools left).

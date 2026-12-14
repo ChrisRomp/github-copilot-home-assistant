@@ -5097,6 +5097,29 @@ async def test_skipped_spook_tools_are_reported_even_when_none_remain(
     assert "not a valid name" not in prompt
 
 
+async def test_long_spook_descriptions_are_preserved_or_skipped(setup, monkeypatch):
+    complete = spook_tool("complete")
+    complete.description = "Required setup. " + ("x" * 1_500) + " Preview and consent."
+    oversized = spook_tool("oversized")
+    oversized.description = "x" * 8_193
+    enable_spook(setup, monkeypatch, spook_api([complete, oversized]))
+    set_caller(setup, is_admin=True)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    descriptions = {
+        tool.name: tool.description
+        for tool in observed
+        if tool.name.startswith("spook__")
+    }
+    assert descriptions["spook__complete"] == complete.description
+    assert "Preview and consent." in descriptions["spook__complete"]
+    assert "spook__oversized" not in descriptions
+    assert (
+        "1 Spook tool(s) were skipped" in setup.session.send_and_wait.await_args.args[0]
+    )
+
+
 async def test_spook_tool_conversion_is_bounded(setup, monkeypatch):
     monkeypatch.setattr(
         sys.modules["custom_components.github_copilot.spook_tools"],

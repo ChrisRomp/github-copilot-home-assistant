@@ -33,7 +33,7 @@ from homeassistant.helpers import llm
 from .const import (
     CONF_ENABLE_SPOOK_API,
     CONF_MCP_SATELLITES,
-    MCP_MAX_DESCRIPTION,
+    SPOOK_MAX_DESCRIPTION,
     SPOOK_MAX_INSPECTED,
     SPOOK_MAX_PROMPT,
     SPOOK_MAX_SCHEMA_BYTES,
@@ -169,7 +169,12 @@ def _binding(tool: Any, instance: Any) -> SpookToolBinding | None:
         schema_bytes = len(json.dumps(parameters, default=str).encode())
     except (TypeError, ValueError):
         return None
-    description = " ".join(str(tool.description or "").split())[:MCP_MAX_DESCRIPTION]
+    description = str(tool.description or "")
+    try:
+        if len(description.encode("utf-8")) > SPOOK_MAX_DESCRIPTION:
+            return None
+    except UnicodeError:
+        return None
     size = len(
         json.dumps(
             {"name": name, "description": description, "parameters": parameters},

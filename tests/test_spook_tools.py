@@ -265,7 +265,7 @@ async def test_real_spook_refuses_everything_the_integration_does_not_offer(tmp_
         outcome = Counter()
         for tool_class in tool_classes:
             tool = tool_class.__new__(tool_class)
-            # The SDK takes every real tool: names fit and schemas stay in budget.
+            # Names, schemas, and complete descriptions fit the integration budgets.
             assert _binding(tool, SimpleNamespace(custom_serializer=None)), tool.name
             for caller, (user_id, access) in callers.items():
                 refusal = await tool._async_refusal(hass, _llm_context(user_id))
