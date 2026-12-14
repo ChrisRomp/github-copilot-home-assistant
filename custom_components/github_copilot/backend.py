@@ -179,8 +179,8 @@ _ADMIN_TOOLS_DISABLED = (
     "Home Assistant administrator tools were disabled or became unavailable "
     "while preparing this request. Retry the request."
 )
-_CONTEXT_PARAMETERS = vol.Schema(
-    {vol.Required("section"): vol.In(["assist_api", "request", "spook_api"])}
+_CONTEXT_PARAMETERS = probatio.Schema(
+    {probatio.Required("section"): probatio.In(["assist_api", "request", "spook_api"])}
 )
 
 
