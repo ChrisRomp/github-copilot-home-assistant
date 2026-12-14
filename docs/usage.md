@@ -5,8 +5,8 @@ the [setup guide](setup.md).
 
 ## Settings
 
-Choose your models, optional device control, administrator tools, MCP servers,
-shared memory, and **Additional instructions** under **Settings > Devices & services > GitHub
+Choose your models, optional device control, administrator tools, Spook tools,
+MCP servers, shared memory, and **Additional instructions** under **Settings > Devices & services > GitHub
 Copilot > Configure**. These options are also available during initial setup.
 
 You can ask Copilot about shared memory, Assist device control, or administrator
@@ -110,6 +110,35 @@ to GitHub, Home Assistant debug traces, or backups. See
 [conversation data and privacy](#conversation-data-and-privacy).
 If Copilot reports that memory is unavailable, see
 [shared memory errors](#shared-memory-errors).
+
+## Spook tools
+
+[Spook](https://spook.boo) adds tools for inspecting and managing Home
+Assistant. Since Spook 6, they are an API of their own, so an assistant must
+select it. Copilot offers it as **Allow Spook tools**, which is off by default
+and shown only when Spook is installed. If Spook shows the repair "GitHub
+Copilot has assistants without Spook's tools", turn this option on, or ignore
+the repair. See Spook's page on
+[AI agents](https://spook.boo/ai-agents) for what its tools do and how to
+choose them.
+
+Spook allows its tools only for administrators, and the same rules apply here:
+
+- **Home Assistant administrators:** conversations and AI Tasks that they start.
+- **Other signed-in users:** never. Spook refuses them, and
+  **Allow other signed-in users to use MCP tools** does not change that.
+- **Voice satellites without a signed-in user:** only the satellites selected in
+  **Assist satellites allowed to use MCP and Spook tools**, and only Spook's
+  read-only tools that are not about people. Selecting a satellite trusts the
+  endpoint, not the speaker.
+- **AI Tasks without a signed-in user:** never.
+
+Spook's own settings still apply, such as look-only mode or tools you switched
+off. The integration checks the caller and the option again before each call.
+If Spook unloads or you turn the option off, new calls fail and chat and device
+control keep working. Spook has hundreds of tools, so Copilot searches for the
+ones it needs instead of loading them all. Results larger than 16 KB are cut
+short and marked as incomplete.
 
 ## Remote MCP tools
 
@@ -274,7 +303,8 @@ repeated.
 
 Data tasks can also use [remote MCP tools](#remote-mcp-tools) under the
 same signed-in user rules as conversations. An automation that runs a task
-without a signed-in user gets no MCP tools, even if a voice satellite has access.
+without a signed-in user gets no MCP or Spook tools, even if a voice satellite
+has access.
 
 At most two requests run per entry, with at most one AI Task at a time, so tasks
 cannot occupy both conversation slots. If tasks overlap, you may get a busy

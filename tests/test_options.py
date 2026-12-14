@@ -605,3 +605,72 @@ async def test_mcp_caller_options_are_saved_only_with_a_selected_server(
     result = await setup.flow.async_step_init(cleared)
     assert "mcp_allow_users" not in result["data"]
     assert "mcp_satellites" not in result["data"]
+
+
+def _spook_api():
+    class SpookAPI:
+        id = "spook"
+        name = "Spook"
+
+    SpookAPI.__module__ = "custom_components.spook.llm_tools.base"
+    return SpookAPI()
+
+
+def _field_names(form):
+    return {str(key) for key in form["data_schema"].schema}
+
+
+async def test_spook_option_needs_spook_and_is_recorded_for_its_repair(
+    options_setup, monkeypatch
+):
+    llm = sys.modules["homeassistant.helpers.llm"]
+    apis = []
+    monkeypatch.setattr(llm, "async_get_apis", lambda hass: apis, raising=False)
+    monkeypatch.setattr(llm, "LLM_API_HOME_ASSISTANT", "homeassistant", raising=False)
+    flow_module = sys.modules[type(options_setup.flow).__module__]
+    monkeypatch.setattr(
+        flow_module, "_satellite_registry_ids", lambda hass, ids: list(ids)
+    )
+    monkeypatch.setattr(
+        flow_module, "selected_satellite_entity_ids", lambda hass, ids: list(ids)
+    )
+    setup = options_setup
+    setup.entry.options[CONF_ENABLE_HOME_ASSISTANT_API] = True
+
+    # Without Spook there is nothing to choose, and no MCP server is not needed.
+    form = await setup.flow.async_step_init()
+    assert "enable_spook_api" not in _field_names(form)
+    assert "mcp_satellites" not in _field_names(form)
+
+    apis.append(_spook_api())
+    form = await setup.flow.async_step_init()
+    assert {"enable_spook_api", "mcp_satellites"} <= _field_names(form)
+    assert "mcp_allow_users" not in _field_names(form)
+    submitted = form["data_schema"]({})
+    assert submitted["enable_spook_api"] is False
+    submitted.update(enable_spook_api=True, mcp_satellites=["reg-kitchen"])
+
+    # Spook's repair looks for it next to Home Assistant's API in `llm_hass_api`.
+    result = await setup.flow.async_step_init(submitted)
+    assert result["data"]["enable_spook_api"] is True
+    assert result["data"][CONF_LLM_HASS_API] == ["assist", "homeassistant", "spook"]
+    assert result["data"]["mcp_satellites"] == ["reg-kitchen"]
+
+    # Spook was removed while the form was open: turning it on is refused.
+    setup.entry.options.pop("enable_spook_api", None)
+    apis.clear()
+    result = await setup.flow.async_step_init(submitted)
+    assert result["errors"] == {"enable_spook_api": "spook_unavailable"}
+
+    # A saved choice stays editable and savable while Spook is not loaded.
+    setup.entry.options["enable_spook_api"] = True
+    form = await setup.flow.async_step_init()
+    assert "enable_spook_api" in _field_names(form)
+    result = await setup.flow.async_step_init(submitted)
+    assert result["data"]["enable_spook_api"] is True
+
+    submitted["enable_spook_api"] = False
+    result = await setup.flow.async_step_init(submitted)
+    assert "enable_spook_api" not in result["data"]
+    assert "spook" not in result["data"][CONF_LLM_HASS_API]
+    assert "mcp_satellites" not in result["data"]

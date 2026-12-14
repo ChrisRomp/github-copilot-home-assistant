@@ -1,0 +1,236 @@
+"""Offer Spook's tools to Copilot with the access rules Spook itself enforces.
+
+Spook registers its own LLM API marked administrator-only, so Home Assistant
+refuses it for any request without an administrator. Like the MCP tools, Spook
+is therefore used through its own API instance, and this module decides who gets
+which tools. Spook refuses again on every call, so these rules never grant more
+than Spook allows:
+
+- Administrators get every tool Spook hands out. Spook's own settings (tools
+  switched off, look only) decide that set.
+- Signed-in users who are not administrators get nothing. Spook refuses all of
+  its tools for them, so `mcp_allow_users` cannot grant it.
+- Requests without a user from a satellite in `mcp_satellites` get only
+  read-only tools that are not about people. Spook refuses the rest.
+- AI Tasks without a user never get Spook's tools.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import Counter
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import llm
+
+from .const import (
+    CONF_ENABLE_SPOOK_API,
+    CONF_MCP_SATELLITES,
+    MCP_MAX_DESCRIPTION,
+    SPOOK_MAX_SCHEMA_BYTES,
+    SPOOK_MAX_TOOLS,
+)
+from .history import satellite_registry_id
+from .mcp_tools import _bounded, mcp_tools_deferred
+from .schema import convert_tool_schema
+
+if TYPE_CHECKING:
+    from homeassistant.core import HomeAssistant
+
+SPOOK_API_ID = "spook"
+SPOOK_API_CLASS = "SpookAPI"
+# Spook names its tools `spook__<name>`, which cannot clash with the integration's.
+_SDK_NAME = re.compile(r"spook__[A-Za-z0-9_]{1,50}")
+SPOOK_API_MODULE = "custom_components.spook"
+SPOOK_FULL = "full"
+SPOOK_LOOK_ONLY = "look_only"
+CALLER_NOT_ALLOWED = "Spook tools are not available for this request."
+SPOOK_DISABLED = "Spook tools are disabled for this agent."
+SPOOK_UNAVAILABLE = "Spook is unavailable in Home Assistant."
+TOOL_NOT_ALLOWED = "This Spook tool is not available for this request."
+
+
+@dataclass(frozen=True)
+class SpookToolBinding:
+    """One Spook tool as the SDK sees it."""
+
+    sdk_name: str
+    tool: Any
+    description: str
+    parameters: dict[str, Any]
+    definition_bytes: int
+
+
+@dataclass(frozen=True)
+class SpookTools:
+    """Spook's API instance and the tools this caller may use from it."""
+
+    api: Any
+    instance: Any
+    bindings: list[SpookToolBinding]
+    skipped: int = 0
+
+
+def is_spook_api(api: Any) -> bool:
+    """Trust the providing class, not an API ID that any integration can choose."""
+    cls = type(api)
+    return cls.__name__ == SPOOK_API_CLASS and (
+        cls.__module__ == SPOOK_API_MODULE
+        or cls.__module__.startswith(f"{SPOOK_API_MODULE}.")
+    )
+
+
+def registered_spook_api(hass: HomeAssistant) -> Any | None:
+    """Return Spook's API when Spook is loaded and registered it."""
+    get_apis = getattr(llm, "async_get_apis", None)
+    if get_apis is None:
+        return None
+    return next(
+        (api for api in get_apis(hass) if api.id == SPOOK_API_ID and is_spook_api(api)),
+        None,
+    )
+
+
+async def async_spook_caller_status(
+    hass: HomeAssistant,
+    options: Mapping[str, Any],
+    context: Any,
+    *,
+    satellite_id: str | None = None,
+    is_task: bool = False,
+) -> str:
+    """Return `SPOOK_FULL`, `SPOOK_LOOK_ONLY`, or the reason Spook is unavailable."""
+    if not options.get(CONF_ENABLE_SPOOK_API):
+        return "disabled"
+    if registered_spook_api(hass) is None:
+        return "spook_unavailable"
+    ha_context = getattr(context, "context", None)
+    user_id = getattr(ha_context, "user_id", None)
+    if user_id is not None:
+        user = await hass.auth.async_get_user(user_id)
+        if user is None or not getattr(user, "is_active", True):
+            return "request_context_unavailable"
+        return SPOOK_FULL if user.is_admin else "user_not_allowed"
+    if is_task:
+        return "task_without_user"
+    if ha_context is None or not hasattr(ha_context, "user_id"):
+        return "request_context_unavailable"
+    registry_id = satellite_registry_id(hass, satellite_id)
+    if registry_id is None:
+        return "unrecognized_satellite"
+    if registry_id not in set(options.get(CONF_MCP_SATELLITES) or ()):
+        return "satellite_not_allowed"
+    return SPOOK_LOOK_ONLY
+
+
+def spook_tool_allowed(tool: Any, access: str) -> bool:
+    """Apply the same read-only limit Spook enforces for requests without a user."""
+    if access == SPOOK_FULL:
+        return True
+    annotations = getattr(tool, "annotations", None)
+    return (
+        access == SPOOK_LOOK_ONLY
+        and bool(getattr(annotations, "read_only", False))
+        and not getattr(tool, "about_people", False)
+    )
+
+
+def _binding(tool: Any, instance: Any) -> SpookToolBinding | None:
+    """Convert one tool, or return None when the SDK could not take it."""
+    name = str(tool.name)
+    if not _SDK_NAME.fullmatch(name):
+        return None
+    try:
+        parameters = convert_tool_schema(
+            tool.parameters, custom_serializer=instance.custom_serializer
+        )
+        if not isinstance(parameters, dict) or parameters.get("type") != "object":
+            return None
+        schema_bytes = len(json.dumps(parameters, default=str).encode())
+    except (TypeError, ValueError):
+        return None
+    description = " ".join(str(tool.description or "").split())[:MCP_MAX_DESCRIPTION]
+    size = len(
+        json.dumps(
+            {"name": name, "description": description, "parameters": parameters},
+            default=str,
+        ).encode()
+    )
+    if schema_bytes > SPOOK_MAX_SCHEMA_BYTES:
+        return None
+    return SpookToolBinding(name, tool, description or name, parameters, size)
+
+
+async def async_spook_tools(
+    hass: HomeAssistant, llm_context: Any, access: str
+) -> SpookTools | None:
+    """Collect the tools this caller may use, or None when there are none to offer."""
+    api = registered_spook_api(hass)
+    if api is None or access not in (SPOOK_FULL, SPOOK_LOOK_ONLY):
+        return None
+    instance = await api.async_get_api_instance(llm_context)
+    # HA dispatches by name to the first match, so a repeated name is ambiguous.
+    counts = Counter(str(tool.name) for tool in instance.tools)
+    bindings = []
+    skipped = 0
+    for tool in instance.tools:
+        if counts[str(tool.name)] > 1:
+            skipped += 1
+        elif spook_tool_allowed(tool, access):
+            if binding := _binding(tool, instance):
+                bindings.append(binding)
+            else:
+                skipped += 1
+    return (
+        SpookTools(api, instance, bindings[:SPOOK_MAX_TOOLS], skipped)
+        if bindings
+        else None
+    )
+
+
+async def async_call_spook_tool(
+    hass: HomeAssistant,
+    get_options: Callable[[], Mapping[str, Any]],
+    spook: SpookTools,
+    binding: SpookToolBinding,
+    arguments: dict[str, Any],
+    call_id: str,
+    caller_access: Callable[[], Awaitable[str]],
+) -> dict[str, Any]:
+    """Recheck the caller, the option and Spook's registration, then call the tool."""
+    access = await caller_access()
+    if access not in (SPOOK_FULL, SPOOK_LOOK_ONLY):
+        raise HomeAssistantError(CALLER_NOT_ALLOWED)
+    if not get_options().get(CONF_ENABLE_SPOOK_API):
+        raise HomeAssistantError(SPOOK_DISABLED)
+    if registered_spook_api(hass) is not spook.api:
+        raise HomeAssistantError(SPOOK_UNAVAILABLE)
+    if binding not in spook.bindings or not spook_tool_allowed(binding.tool, access):
+        raise HomeAssistantError(TOOL_NOT_ALLOWED)
+    result = await spook.instance.async_call_tool(
+        llm.ToolInput(
+            tool_name=binding.tool.name,
+            tool_args=arguments,
+            id=call_id,
+            external=True,
+        )
+    )
+    data = getattr(result, "data", result)
+    if not isinstance(data, dict):
+        data = {"result": data}
+    # The top-level error key is the failure signal; a result field named
+    # "error" on a success must not turn into one.
+    if getattr(result, "error", False):
+        data = {"error": "spook_tool_error", "result": data}
+    elif "error" in data:
+        data = {"result": data}
+    return _bounded(data, "spook_tool_error")
+
+
+def spook_tools_deferred(spook: SpookTools) -> bool:
+    """Defer a large tool set; Spook has hundreds, so the model searches them."""
+    return mcp_tools_deferred(spook.bindings)

@@ -941,10 +941,16 @@ async def test_native_structured_tasks_use_disposable_sessions(
 
 
 @pytest.mark.parametrize("scenario", ["eager", "deferred", "grow_and_shrink", "task"])
+@pytest.mark.parametrize("kind", ["mcp", "spook"])
 async def test_native_large_mcp_tool_sets_load_through_tool_search(
-    ha_boundary, tmp_path, monkeypatch, scenario
+    ha_boundary, tmp_path, monkeypatch, scenario, kind
 ):
-    """Tool search turns on and off per request and loads the tool the model needs."""
+    """Tool search turns on and off per request and loads the tool the model needs.
+
+    Spook's catalog has hundreds of tools named `spook__<name>`, so it takes the
+    same path; the SDK must accept those names and defer them.
+    """
+    prefix = "mcp_" if kind == "mcp" else "spook__"
     path = (
         get_cache_dir(CLI_VERSION)
         / "prebuilds"
@@ -1036,7 +1042,8 @@ async def test_native_large_mcp_tool_sets_load_through_tool_search(
 
     def tool(name, description):
         return SimpleNamespace(
-            name=name,
+            name=name if kind == "mcp" else f"spook__{name}",
+            about_people=False,
             description=description,
             parameters=vol.Schema({}),
             annotations=SimpleNamespace(read_only=True),
@@ -1049,14 +1056,20 @@ async def test_native_large_mcp_tool_sets_load_through_tool_search(
         ] + [tool("skill_guide", "Read the best practices guide before automations")]
 
     class ModelContextProtocolAPI:
-        id = "mcp-ha"
+        id = "mcp-ha" if kind == "mcp" else "spook"
         name = "HA MCP"
         coordinator = SimpleNamespace(config_entry=SimpleNamespace(entry_id="entry-ha"))
 
         async def async_get_api_instance(self, llm_context):
             return instance
 
-    ModelContextProtocolAPI.__module__ = "homeassistant.components.mcp"
+    ModelContextProtocolAPI.__module__ = (
+        "homeassistant.components.mcp"
+        if kind == "mcp"
+        else "custom_components.spook.llm_tools.base"
+    )
+    if kind == "spook":
+        ModelContextProtocolAPI.__name__ = "SpookAPI"
     instance = SimpleNamespace(
         tools=catalog(3 if scenario in ("eager", "grow_and_shrink") else 40),
         custom_serializer=None,
@@ -1081,11 +1094,12 @@ async def test_native_large_mcp_tool_sets_load_through_tool_search(
     entry = SimpleNamespace(
         entry_id="entry",
         data={},
-        options={
-            "model": "gpt-4.1",
-            "mcp_servers": ["mcp-ha"],
-            "mcp_server_entries": {"mcp-ha": "entry-ha"},
-        },
+        options={"model": "gpt-4.1"}
+        | (
+            {"mcp_servers": ["mcp-ha"], "mcp_server_entries": {"mcp-ha": "entry-ha"}}
+            if kind == "mcp"
+            else {"enable_spook_api": True}
+        ),
     )
     backend = module.ConversationBackend(
         SimpleNamespace(
@@ -1143,13 +1157,15 @@ async def test_native_large_mcp_tool_sets_load_through_tool_search(
         assert CONTEXT_TOOL_NAME in first or scenario == "task"
         if count > 16:
             assert "tool_search_tool" in first
-            assert not any(name.startswith("mcp_") for name in first)
+            assert not any(name.startswith(prefix) for name in first)
             assert any(name.endswith("_skill_guide") for name in names(turn[1]))
         else:
             assert "tool_search_tool" not in first
-            assert sum(name.startswith("mcp_") for name in first) == count
+            assert sum(name.startswith(prefix) for name in first) == count
         instance.async_call_tool.assert_awaited_once()
-        assert instance.async_call_tool.await_args.args[0].tool_name == "skill_guide"
+        assert instance.async_call_tool.await_args.args[0].tool_name == (
+            "skill_guide" if kind == "mcp" else "spook__skill_guide"
+        )
         assert "GUIDE_TEXT" in json.dumps(turn[-1]["messages"][-1])
         return turn
 
@@ -1166,7 +1182,7 @@ async def test_native_large_mcp_tool_sets_load_through_tool_search(
             assert len(backend._sessions) == 1
 
             def mcp_names(payload):
-                return {n for n in names(payload) if n.startswith("mcp_")}
+                return {n for n in names(payload) if n.startswith(prefix)}
 
             # After shrinking, the 40-tool catalog is no longer advertised.
             assert mcp_names(turns[2][0]) == mcp_names(turns[0][0])

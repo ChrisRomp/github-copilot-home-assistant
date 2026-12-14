@@ -83,6 +83,12 @@ HA_COPILOT_NATIVE_TESTS=1 pytest tests/test_sdk_contract.py  # cached SDK runtim
     `mcp_allow_users`; no-user conversations only from an enabled, registered
     satellite in `mcp_satellites`; no-user AI Tasks never. Recheck the caller,
     the server selection, and its write grant on every call.
+  - Spook tools (`spook_tools.py`): opt-in `enable_spook_api`. Spook refuses
+    non-admins and, without a user, writes and people tools, so offer exactly
+    that: administrators always; non-admin users never; no-user conversations
+    only from a satellite in `mcp_satellites`, read-only non-people tools;
+    no-user AI Tasks never. Recheck on every call. Spook is not put in
+    the merged API; it is saved in `llm_hass_api` only so Spook's repair clears.
   - Never call exposure helpers on arbitrary model-supplied entity IDs.
 - **Trusted prompt channel:** Only fixed integration text, capability state,
   and the owner's literal Additional instructions enter system instructions.

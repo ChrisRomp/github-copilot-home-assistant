@@ -50,6 +50,7 @@ from .const import (
     CONF_ENABLE_DEVICE_CONTROL,
     CONF_ENABLE_HOME_ASSISTANT_API,
     CONF_ENABLE_SHARED_MEMORY,
+    CONF_ENABLE_SPOOK_API,
     CONF_MCP_ALLOW_USERS,
     CONF_MCP_SATELLITES,
     CONF_MCP_SERVER_ENTRIES,
@@ -66,7 +67,7 @@ from .const import (
     OAUTH_DEVICE_VERIFICATION_URL,
 )
 from .history import selected_satellite_entity_ids
-from .llm_api import home_assistant_api_supported, selected_llm_apis
+from .llm_api import home_assistant_api_supported, saved_llm_apis
 from .mcp_tools import (
     mcp_api_granted,
     mcp_entry_id,
@@ -81,6 +82,7 @@ from .models import (
     selectable_models,
 )
 from .runtime import async_probe_models
+from .spook_tools import registered_spook_api
 
 _LOGGER = logging.getLogger(__name__)
 _AUTH_DATA_KEYS = (
@@ -254,8 +256,10 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
                 options[CONF_ENABLE_HOME_ASSISTANT_API] = user_input[
                     CONF_ENABLE_HOME_ASSISTANT_API
                 ]
+            if user_input.get(CONF_ENABLE_SPOOK_API):
+                options[CONF_ENABLE_SPOOK_API] = True
             _apply_mcp_options(self.hass, options, user_input, self._mcp_form_entries)
-            options[CONF_LLM_HASS_API] = selected_llm_apis(options)
+            options[CONF_LLM_HASS_API] = saved_llm_apis(options)
             return self.async_create_entry(
                 title=NAME,
                 data=self._credentials,
@@ -384,7 +388,9 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
         """Show editable integration options."""
         if user_input is not None:
             options = dict(user_input)
-            if errors := _form_errors(self.hass, options, self._mcp_form_entries):
+            if errors := _form_errors(
+                self.hass, options, self._mcp_form_entries, self._entry.options
+            ):
                 return self.async_show_form(
                     step_id="init",
                     data_schema=self._redisplay_schema(options),
@@ -396,6 +402,8 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
             )
             options.setdefault(CONF_AI_TASK_TIMEOUT, DEFAULT_AI_TASK_TIMEOUT)
             options.setdefault(CONF_ENABLE_SHARED_MEMORY, False)
+            if not options.get(CONF_ENABLE_SPOOK_API):
+                options.pop(CONF_ENABLE_SPOOK_API, None)
             options[CONF_ALLOW_ALL_SATELLITES] = bool(
                 options.get(CONF_ALLOW_ALL_SATELLITES, False)
             )
@@ -407,7 +415,7 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
             _apply_mcp_options(
                 self.hass, options, dict(options), self._mcp_form_entries
             )
-            options[CONF_LLM_HASS_API] = selected_llm_apis(options)
+            options[CONF_LLM_HASS_API] = saved_llm_apis(options)
             selected_model = options[CONF_MODEL]
             billing = model_billing(selected_model, self._models)
             saved_billing = self._entry.data.get(CONF_MODEL_BILLING, {})
@@ -592,6 +600,16 @@ def _options_schema(
                 default=bool(options.get(CONF_ENABLE_HOME_ASSISTANT_API, False)),
             )
         ] = BooleanSelector()
+    spook_shown = registered_spook_api(hass) is not None or bool(
+        options.get(CONF_ENABLE_SPOOK_API)
+    )
+    if spook_shown:
+        fields[
+            vol.Required(
+                CONF_ENABLE_SPOOK_API,
+                default=bool(options.get(CONF_ENABLE_SPOOK_API, False)),
+            )
+        ] = BooleanSelector()
     mcp_options = _mcp_server_options(hass, options)
     if mcp_options:
         apis = registered_mcp_apis(hass)
@@ -618,6 +636,7 @@ def _options_schema(
                 default=bool(options.get(CONF_MCP_ALLOW_USERS, False)),
             )
         ] = BooleanSelector()
+    if mcp_options or spook_shown:
         mcp_satellites = selected_satellite_entity_ids(
             hass, list(options.get(CONF_MCP_SATELLITES) or [])
         )
@@ -682,7 +701,10 @@ def _mcp_form_entries(hass: Any, values: Mapping[str, Any]) -> dict[str, str]:
 
 
 def _form_errors(
-    hass: Any, user_input: Mapping[str, Any], form_entries: Mapping[str, str]
+    hass: Any,
+    user_input: Mapping[str, Any],
+    form_entries: Mapping[str, str],
+    saved: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """Report every submit problem at once, so none is hidden by another."""
     errors = {}
@@ -691,6 +713,12 @@ def _form_errors(
         and not home_assistant_api_supported()
     ):
         errors[CONF_ENABLE_HOME_ASSISTANT_API] = "home_assistant_api_unavailable"
+    if (
+        user_input.get(CONF_ENABLE_SPOOK_API)
+        and not (saved or {}).get(CONF_ENABLE_SPOOK_API)
+        and registered_spook_api(hass) is None
+    ):
+        errors[CONF_ENABLE_SPOOK_API] = "spook_unavailable"
     if _mcp_servers_changed(hass, user_input, form_entries):
         errors["base"] = "mcp_server_changed"
     return errors
@@ -755,7 +783,8 @@ def _apply_mcp_options(
         options[CONF_MCP_SERVER_ENTRIES] = entries
     if servers and allow_users:
         options[CONF_MCP_ALLOW_USERS] = True
-    if servers and satellites:
+    # Spook's tools use the same satellite list, and need no MCP server.
+    if (servers or user_input.get(CONF_ENABLE_SPOOK_API)) and satellites:
         options[CONF_MCP_SATELLITES] = satellites
 
 

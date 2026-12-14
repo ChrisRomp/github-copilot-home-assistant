@@ -6,11 +6,13 @@ from typing import TYPE_CHECKING
 
 from .const import (
     CONF_ENABLE_SHARED_MEMORY,
+    CONF_ENABLE_SPOOK_API,
     DOMAIN,
     IMAGE_GENERATION_VERIFIED,
     IMAGE_HOST_BUDGET_VERIFIED,
     IMAGE_INPUT_VERIFIED,
 )
+from .spook_tools import registered_spook_api
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -52,6 +54,8 @@ async def async_get_config_entry_diagnostics(
         "home_assistant_api_enabled": entry.options.get(
             "enable_home_assistant_api", False
         ),
+        "spook_api_enabled": entry.options.get(CONF_ENABLE_SPOOK_API, False),
+        "spook_api_registered": registered_spook_api(hass) is not None,
         "runtime_started": runtime is not None and runtime.is_started,
         "shared_memory_enabled": entry.options.get(CONF_ENABLE_SHARED_MEMORY, False),
         "shared_memory_count": getattr(getattr(runtime, "memory", None), "count", None),

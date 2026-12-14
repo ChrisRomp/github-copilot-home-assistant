@@ -21,6 +21,7 @@ from .backend import DataTaskRequest, ImageTaskRequest
 from .const import (
     CONF_ENABLE_DEVICE_CONTROL,
     CONF_ENABLE_HOME_ASSISTANT_API,
+    CONF_ENABLE_SPOOK_API,
     DOMAIN,
     MODELS_UPDATED_SIGNAL,
     NAME,
@@ -118,6 +119,7 @@ class GitHubCopilotAITaskEntity(ai_task.AITaskEntity):
         if (
             self.entry.options.get(CONF_ENABLE_DEVICE_CONTROL)
             or self.entry.options.get(CONF_ENABLE_HOME_ASSISTANT_API)
+            or self.entry.options.get(CONF_ENABLE_SPOOK_API)
             or selected_mcp_servers(self.entry.options)
         ) and (
             session is None

@@ -475,6 +475,39 @@ action-confirmation policy.
 If an action result cannot be serialized, the integration reports that the
 action may already have completed and does not replay it.
 
+### Spook tools
+
+`spook_tools.py` exposes tools from [Spook](https://spook.boo). Spook registers
+an LLM API with ID `spook` as `SpookAPI(requires_admin=True)`. HA's
+`async_get_authorized_api_instance` raises `Unauthorized` for such an API when
+the caller is not an administrator, so it cannot go through `llm_hass_api`.
+Like MCP, the integration finds the API with `llm.async_get_apis`, trusts the
+providing class (`SpookAPI` from `custom_components.spook`), not the ID, and
+calls the owning instance.
+
+- Option: `enable_spook_api`, off by default and shown only when Spook's API is
+  registered or already enabled. Enabling it while Spook is not loaded returns
+  `spook_unavailable`. `saved_llm_apis` appends `spook` to `llm_hass_api` only
+  because Spook's repair reads that list; the runtime never passes it to HA.
+- Access is what Spook enforces, so nothing is offered that only fails. Spook
+  refuses every tool for non-admin users, and without a user it refuses writes
+  and tools about people. `async_spook_caller_status` returns `full` for
+  administrators and `look_only` for a registered satellite in `mcp_satellites`
+  (shared with MCP; `mcp_allow_users` does not apply). Everyone else, including
+  no-user AI Tasks, gets a reason string, fixed prompt guidance, and no tools.
+  `async_call_spook_tool` repeats the check on every call, as does the send step.
+- Tools keep Spook's names (`spook__<name>`, at most 35 characters today;
+  `_SDK_NAME` accepts 57). A repeated name is skipped. Tools over
+  `SPOOK_MAX_SCHEMA_BYTES` are skipped.
+- Spook has more than 200 tools, so a set over `MCP_EAGER_TOOLS` or
+  `MCP_EAGER_DEFINITION_BYTES` uses `defer="auto"` like MCP. Results are cut by
+  the MCP bound (`MCP_MAX_RESULT_BYTES`) with the error name `spook_tool_error`.
+- Tests: `tests/test_spook_tools.py` runs a fake admin-only `SpookAPI` through
+  real HA. Set `HA_COPILOT_SPOOK_SRC` to a checkout of `frenck/spook` to also
+  check, for every real tool and caller, that what is offered equals what
+  Spook's own `_async_refusal` accepts. The native tool-search contract also
+  runs with Spook names.
+
 ### Remote MCP tools
 
 `mcp_tools.py` exposes tools from HA's `mcp` client integration. Each MCP config
