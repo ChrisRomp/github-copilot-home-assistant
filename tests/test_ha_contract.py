@@ -787,7 +787,8 @@ async def test_real_live_context_filters_exposed_entities_without_promoting_data
         filters = {"name": {"private": "invalid value"}}
         await run()
         assert results[2].result_type == "failure"
-        assert "invalid_arguments" in results[2].text_result_for_llm
+        assert "tool_execution_failed" in results[2].text_result_for_llm
+        assert "may already have completed" in results[2].text_result_for_llm
         assert "invalid value" not in results[2].text_result_for_llm
         if task_mode:
             assert get_api.await_args.args[1] == ["assist"]
@@ -966,7 +967,8 @@ async def test_real_administrator_tools_read_logs_and_call_actions(
                 ToolInvocation(tool_name=action.name, tool_call_id="bad", arguments={})
             )
             assert invalid.result_type == "failure"
-            assert "invalid_arguments" in invalid.text_result_for_llm
+            assert "tool_execution_failed" in invalid.text_result_for_llm
+            assert "may already have completed" in invalid.text_result_for_llm
             calls_to_make = [
                 ("ha__system_log__get_entries", {"logger": "example"}),
                 ("ha__homeassistant__call_action", {"action": "example.admin_action"}),

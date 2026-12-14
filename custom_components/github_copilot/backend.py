@@ -949,7 +949,19 @@ class ConversationBackend:
                                 await require_active_assist()
                             if admin_api_active:
                                 await require_active_admin()
-                            tool_result = await ha_api.async_call_tool(ha_tool_input)
+                            try:
+                                tool_result = await ha_api.async_call_tool(
+                                    ha_tool_input
+                                )
+                            except (vol.Invalid, probatio.Invalid):
+                                tool_result = {
+                                    "error": "tool_execution_failed",
+                                    "error_text": (
+                                        "The Home Assistant tool failed. An action may "
+                                        "already have completed. Do not repeat it "
+                                        "without checking."
+                                    ),
+                                }
                     except (vol.Invalid, probatio.Invalid):
                         tool_result = {
                             "error": "invalid_arguments",

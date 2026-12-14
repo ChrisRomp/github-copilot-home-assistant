@@ -10,6 +10,7 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, create_autospec
 
+import probatio
 import pytest
 import voluptuous as vol
 from copilot._jsonrpc import JsonRpcError
@@ -3197,6 +3198,33 @@ def action_api(*, tool_name="action", **kwargs):
         api_prompt="",
         async_call_tool=AsyncMock(**kwargs),
     )
+
+
+@pytest.mark.parametrize("exception_type", [vol.Invalid, probatio.Invalid])
+async def test_ha_validation_failure_warns_about_completed_actions(
+    setup, exception_type
+):
+    setup.entry.options["enable_device_control"] = True
+    actions = []
+
+    async def action(_tool_input):
+        actions.append("completed")
+        raise exception_type("private validation detail")
+
+    setup.chat.llm_api = action_api(side_effect=action)
+    _, results = await call_tools(setup, [("action", {})], lambda: turn(setup))
+
+    assert actions == ["completed"]
+    setup.chat.llm_api.async_call_tool.assert_awaited_once()
+    setup.session.send_and_wait.assert_awaited_once()
+    result = results["action"]
+    assert result.result_type == "failure"
+    payload = json.loads(result.text_result_for_llm.split("\n\n", 1)[1])
+    assert payload["error"] == "tool_execution_failed"
+    assert "may already have completed" in payload["error_text"]
+    assert "Do not repeat" in payload["error_text"]
+    assert "private validation detail" not in result.text_result_for_llm
+    await assert_clean(setup)
 
 
 @pytest.mark.parametrize(

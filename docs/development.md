@@ -475,7 +475,9 @@ action-confirmation policy.
 Assist and administrator tools can raise `probatio.Invalid` when validating
 arguments. HA 2026.12 normally aliases `voluptuous` to `probatio`, but earlier
 imports can retain distinct exception classes. Handle both as tool failures
-without returning validator text or ending the turn. HA's MCP client forwards
+without returning validator text or ending the turn. For HA tool calls, warn
+that an action may already have completed because validation can fail after
+earlier script actions run. HA's MCP client forwards
 arguments to the server; the MCP bridge also handles either exception if raised.
 If an action result cannot be serialized, the integration reports that the
 action may already have completed and does not replay it.
