@@ -179,7 +179,7 @@ calendar, or search service. To let Copilot use a server's tools:
    A server must also be selected in step 3; otherwise its write permission is
    not saved.
 5. Optional: turn on **Allow other signed-in users to use MCP tools**, or select
-   voice satellites in **Assist satellites allowed to use MCP tools**.
+   voice satellites in **Assist satellites allowed to use MCP and Spook tools**.
 
 Copilot does not get MCP tools automatically, and it does not use HA's other
 LLM API settings for them. MCP tools are **not limited to Assist-exposed
@@ -202,9 +202,10 @@ Who can use the selected servers:
 - **Other signed-in users:** only when **Allow other signed-in users to use MCP
   tools** is on.
 - **Voice satellites without a signed-in user:** only the satellites selected in
-  **Assist satellites allowed to use MCP tools**. Selecting a satellite trusts
-  the endpoint, not the speaker. Anyone or any integration that can use that
-  satellite can use the tools, including any write tools you allow.
+  **Assist satellites allowed to use MCP and Spook tools**. Selecting a
+  satellite trusts the endpoint, not the speaker. Anyone or any integration
+  that can use that satellite can use the tools, including any write tools you
+  allow.
 - **AI Tasks without a signed-in user**, for example from an automation: never.
 
 The integration checks the caller again before each tool call.
