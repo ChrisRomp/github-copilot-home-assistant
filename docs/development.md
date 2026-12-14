@@ -521,8 +521,10 @@ calls the owning instance.
   `spook_api` section of the context tool, rechecked on each read.
 - Call errors are logged by category only. A write that fails or raises gets
   `MAY_HAVE_COMPLETED`, and a write call sets the same timeout flag as MCP writes.
-  `disabled` and `spook_unavailable` statuses are reported as such, not as caller
-  denial.
+  Caller status reports `disabled` separately from caller denial and does not
+  reflect API availability. For an eligible caller, an unavailable API produces
+  a conversation notice or AI Task prompt guidance; a tool call with access
+  still enabled after registration changes reports Spook as unavailable.
 - Spook has more than 200 tools, so a set over `MCP_EAGER_TOOLS` or
   `MCP_EAGER_DEFINITION_BYTES` uses `defer="auto"` like MCP. MCP and Spook
   share the eager threshold: if their combined count or serialized definition
