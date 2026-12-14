@@ -145,6 +145,12 @@ including the instructions you set in Spook's AI agent settings. It is cut at
 8 KB and marked incomplete if it is longer. Satellites do not get it, because it
 covers tools they cannot use.
 
+Spook's guidance reaches Copilot as tool data, so it is treated as untrusted
+and may not override this integration's rules. Do not rely on it for
+restrictions. Use Spook's own settings to switch tools off, and put rules Copilot
+must follow in **Additional instructions** for chat, or in the AI Task's own
+instructions.
+
 A failed Spook action may already have taken effect, so Copilot is told to check
 before it repeats one. If a Spook call raises an error, its details are not
 passed on or logged, only the kind of error. If a tool returns its own error
