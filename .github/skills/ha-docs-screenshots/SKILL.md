@@ -1,6 +1,6 @@
 ---
 name: ha-docs-screenshots
-description: 'Capture or refresh real Home Assistant UI screenshots used in this repository documentation. Use when asked to update setup/configuration screenshots, when documented UI fields change, or when an existing docs image may be stale. Inspect the existing image, ask whether to refresh it when uncertain, and capture a disposable local HA instance rather than a recreated mockup.'
+description: 'Maintain example Home Assistant UI screenshots in this repository documentation. Use when asked to update a screenshot or when documenting changes to a pictured dialog. Keep the settings tables current and refresh screenshots from a disposable real HA instance only when explicitly requested or when the dialog changes substantially.'
 license: Apache-2.0
 ---
 
@@ -15,9 +15,11 @@ Find the affected documentation and image references, starting with
 `docs/setup.md` and `docs/images/setup/`. Read the surrounding instructions and
 view the existing image before choosing a replacement.
 
-If a UI change appears to make a documentation image stale but no refresh was
-requested, ask whether the user wants it updated. When the request is explicit,
-proceed without asking again. Confirm the intended screen or state if ambiguous.
+Treat the configuration screenshots in `docs/setup.md` as examples. Keep the
+settings tables current when labels, defaults, or behavior change; do not
+refresh screenshots for routine changes. Refresh them when the dialog changes
+substantially or when explicitly requested. Confirm the intended screen or
+state if ambiguous.
 
 Preserve the existing asset path where practical. Match the documentation's
 theme, framing, and readable scale; do not use this as a reason to redesign
