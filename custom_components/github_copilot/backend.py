@@ -13,6 +13,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NoReturn
 
+import probatio
 import voluptuous as vol
 from copilot import ToolSet
 from copilot.generated.rpc import (
@@ -155,6 +156,7 @@ from .spook_tools import (
     async_call_spook_tool,
     async_spook_caller_status,
     async_spook_tools,
+    registered_spook_api,
     spook_context_result,
     spook_request_notice,
 )
@@ -652,6 +654,7 @@ class ConversationBackend:
 
         spook_status = await spook_status_now()
         spook: SpookTools | None = None
+        spook_notice = ""
         if spook_status in (SPOOK_FULL, SPOOK_LOOK_ONLY):
             try:
                 spook = await async_spook_tools(self.hass, context, spook_status)
@@ -659,10 +662,13 @@ class ConversationBackend:
                 _LOGGER.debug(
                     "Could not load Spook's tools: category=%s", type(err).__name__
                 )
-                spook_status = "spook_unavailable"
+            # Conversations cache caller access, not the outcome of discovery.
+            # Disposable tasks have their own system prompt for an outage.
+            if not is_task or spook is not None:
+                spook_notice = spook_request_notice(spook)
         spook_by_name = {b.sdk_name: b for b in spook.bindings} if spook else {}
         request_notice = "\n\n".join(
-            notice for notice in (mcp_notice, spook_request_notice(spook)) if notice
+            notice for notice in (mcp_notice, spook_notice) if notice
         )
 
         async def require_active_admin() -> None:
@@ -893,6 +899,7 @@ class ConversationBackend:
                                     spook is None
                                     or not spook.prompt
                                     or await spook_status_now() != SPOOK_FULL
+                                    or registered_spook_api(self.hass) is not spook.api
                                 ):
                                     raise HomeAssistantError(
                                         "Spook instructions are unavailable."
@@ -943,7 +950,12 @@ class ConversationBackend:
                             if admin_api_active:
                                 await require_active_admin()
                             tool_result = await ha_api.async_call_tool(ha_tool_input)
-                    except (HomeAssistantError, vol.Invalid) as err:
+                    except (vol.Invalid, probatio.Invalid):
+                        tool_result = {
+                            "error": "invalid_arguments",
+                            "error_text": "The arguments are not valid for this tool.",
+                        }
+                    except HomeAssistantError as err:
                         tool_result = {"error": type(err).__name__}
                         if str(err):
                             tool_result["error_text"] = str(err)
@@ -1034,10 +1046,14 @@ class ConversationBackend:
                     raise HomeAssistantError("Remote MCP tool access changed.")
                 if spook_status in (SPOOK_FULL, SPOOK_LOOK_ONLY) and (
                     await spook_status_now() != spook_status
+                    or (
+                        spook is not None
+                        and registered_spook_api(self.hass) is not spook.api
+                    )
                 ):
                     raise HomeAssistantError("Spook tool access changed.")
                 if request_notice:
-                    # Fixed integration text with counts only, never server data.
+                    # Fixed integration text and counts, never server data.
                     prompt = f"{request_notice}\n\n" + (
                         prompt
                         if prompt != user_input.text
@@ -1239,7 +1255,12 @@ class ConversationBackend:
                 image_request=image_request,
                 task_request=request,
                 mcp_status=mcp_status,
-                spook_status=spook_status,
+                spook_status=(
+                    "spook_unavailable"
+                    if spook_status in (SPOOK_FULL, SPOOK_LOOK_ONLY)
+                    and spook_tools is None
+                    else spook_status
+                ),
             )
         except Exception as err:
             await self._async_raise_if_authentication_error(err)
@@ -2274,17 +2295,13 @@ class ConversationBackend:
             "request_context_unavailable": (
                 "This request has no verified caller, so no Spook tools are provided."
             ),
-            "spook_unavailable": (
-                "Spook is not available in Home Assistant right now, so no Spook "
-                "tools are provided."
-            ),
         }
         if spook_status in spook_guidance:
             parts.append(spook_guidance[spook_status])
         if spook_status == SPOOK_LOOK_ONLY:
             parts.append(
                 "This request has no signed-in user, so only Spook's read-only "
-                "tools that are not about people are provided."
+                "tools that are not about people are allowed."
             )
         if self._memory_enabled:
             parts.append(MEMORY_POLICY)

@@ -784,6 +784,11 @@ async def test_real_live_context_filters_exposed_entities_without_promoting_data
         await run()
         assert results[1].result_type == "failure"
         assert "PRIVATE_VALUE" not in results[1].text_result_for_llm
+        filters = {"name": {"private": "invalid value"}}
+        await run()
+        assert results[2].result_type == "failure"
+        assert "invalid_arguments" in results[2].text_result_for_llm
+        assert "invalid value" not in results[2].text_result_for_llm
         if task_mode:
             assert get_api.await_args.args[1] == ["assist"]
             assert get_api.await_args.args[2].assistant == "conversation"
@@ -956,6 +961,12 @@ async def test_real_administrator_tools_read_logs_and_call_actions(
                 "ha__example__admin_write",
             } <= tools.keys()
             assert ("ha__example__assist_write" in tools) is device_control
+            action = tools["ha__homeassistant__call_action"]
+            invalid = await action.handler(
+                ToolInvocation(tool_name=action.name, tool_call_id="bad", arguments={})
+            )
+            assert invalid.result_type == "failure"
+            assert "invalid_arguments" in invalid.text_result_for_llm
             calls_to_make = [
                 ("ha__system_log__get_entries", {"logger": "example"}),
                 ("ha__homeassistant__call_action", {"action": "example.admin_action"}),

@@ -1189,6 +1189,26 @@ async def test_native_large_mcp_tool_sets_load_through_tool_search(
             assert all(
                 mcp_names(request) <= mcp_names(turns[0][0]) for request in turns[2]
             )
+            if kind == "spook":
+                monkeypatch.setattr(module.llm, "async_get_apis", lambda hass: [])
+                user.text = "Remember the outage turn."
+                await backend.async_handle_message("agent", user, ChatLog())
+                assert not mcp_names(requests[-1])
+                assert "Spook is unavailable" in json.dumps(requests[-1]["messages"])
+
+                monkeypatch.setattr(module.llm, "async_get_apis", lambda hass: [api])
+                user.text = "Continue after recovery."
+                recovered = await run_turn(3)
+                messages = json.dumps(recovered[0]["messages"])
+                assert (
+                    messages.index("Create an automation.")
+                    < messages.index("Remember the outage turn.")
+                    < messages.index("Continue after recovery.")
+                )
+                assert "Spook is unavailable" not in json.dumps(
+                    recovered[0]["messages"][-1]
+                )
+                assert len(backend._sessions) == 1
     finally:
         await backend.async_stop()
         await client.stop()

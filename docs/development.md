@@ -472,6 +472,11 @@ Other SDK permission requests are explicitly rejected. The integration does not
 give the Copilot runtime a general Home Assistant REST token or impose a new
 action-confirmation policy.
 
+Assist and administrator tools can raise `probatio.Invalid` when validating
+arguments. HA 2026.12 normally aliases `voluptuous` to `probatio`, but earlier
+imports can retain distinct exception classes. Handle both as tool failures
+without returning validator text or ending the turn. HA's MCP client forwards
+arguments to the server; the MCP bridge also handles either exception if raised.
 If an action result cannot be serialized, the integration reports that the
 action may already have completed and does not replay it.
 
@@ -496,6 +501,12 @@ calls the owning instance.
   (shared with MCP; `mcp_allow_users` does not apply). Everyone else, including
   no-user AI Tasks, gets a reason string, fixed prompt guidance, and no tools.
   `async_call_spook_tool` repeats the check on every call, as does the send step.
+- Conversation keys include the caller's Spook access, not API availability.
+  Missing registration or failed discovery clears the Spook catalog through
+  `set_tools` and adds a notice only to that turn, not the cached system prompt.
+  Even during an outage, recheck access before sending because the session may
+  contain earlier results. When tools return, the same chat gets fresh bindings.
+  Disposable AI Tasks keep their unavailable notice in the system prompt.
 - Tools keep Spook's names (`spook__<name>`, at most 35 characters today;
   `_SDK_NAME` accepts 57). A repeated name is skipped. Tools over
   `SPOOK_MAX_SCHEMA_BYTES` or `SPOOK_MAX_DESCRIPTION` are skipped rather than
@@ -621,8 +632,9 @@ tools; caller access is rechecked on every call instead.
   that is not read-only, the notice also says that the action may already have
   completed, because a write can succeed before the connection or
   authentication fails. A write tool whose result HA marks as failed (MCP
-  `isError`) gets the same fixed text in `error_text`, and the truncation
-  envelope keeps it. If a conversation times out after its turn sent an MCP
+  `isError`) gets the same warning in `error_text`. Both the truncation
+  envelope and `result_serialization_failed` preserve the warning for writes.
+  If a conversation times out after its turn sent an MCP
   write to the server (after all local checks passed), the timeout message adds
   `MCP_WRITE_TIMEOUT_NOTICE`, because the
   cancelled call may already have been applied. AI Task timeouts already state
