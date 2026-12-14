@@ -5,12 +5,14 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from homeassistant.helpers import llm
 
 from custom_components.github_copilot.const import DOMAIN
 
 
 @pytest.mark.parametrize("state", ["missing", "unstarted", "started", "no_backend"])
-async def test_diagnostics_platform_returns_only_safe_status(state):
+async def test_diagnostics_platform_returns_only_safe_status(state, monkeypatch):
+    monkeypatch.setattr(llm, "async_get_apis", lambda hass: [], raising=False)
     diagnostics = importlib.import_module(
         "custom_components.github_copilot.diagnostics"
     )
@@ -63,6 +65,8 @@ async def test_diagnostics_platform_returns_only_safe_status(state):
         "native_image_model_availability": None,
         "device_control_enabled": True,
         "home_assistant_api_enabled": False,
+        "spook_api_enabled": False,
+        "spook_api_registered": False,
         "runtime_started": state == "started",
         "shared_memory_enabled": True,
         "shared_memory_count": None if state == "missing" else 3,
@@ -70,7 +74,8 @@ async def test_diagnostics_platform_returns_only_safe_status(state):
     assert "private-" not in json.dumps(result)
 
 
-async def test_diagnostics_handles_missing_optional_entry_values():
+async def test_diagnostics_handles_missing_optional_entry_values(monkeypatch):
+    monkeypatch.setattr(llm, "async_get_apis", lambda hass: [], raising=False)
     from custom_components.github_copilot.diagnostics import (
         async_get_config_entry_diagnostics,
     )
@@ -94,6 +99,8 @@ async def test_diagnostics_handles_missing_optional_entry_values():
         "native_image_model_availability": None,
         "device_control_enabled": False,
         "home_assistant_api_enabled": False,
+        "spook_api_enabled": False,
+        "spook_api_registered": False,
         "runtime_started": False,
         "shared_memory_enabled": False,
         "shared_memory_count": None,

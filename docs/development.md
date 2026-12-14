@@ -475,6 +475,56 @@ action-confirmation policy.
 If an action result cannot be serialized, the integration reports that the
 action may already have completed and does not replay it.
 
+### Spook tools
+
+`spook_tools.py` exposes tools from [Spook](https://spook.boo). Spook registers
+an LLM API with ID `spook` as `SpookAPI(requires_admin=True)`. HA's
+`async_get_authorized_api_instance` raises `Unauthorized` for such an API when
+the caller is not an administrator, so it cannot go through `llm_hass_api`.
+Like MCP, the integration finds the API with `llm.async_get_apis`, trusts the
+providing class (`SpookAPI` from `custom_components.spook`), not the ID, and
+calls the owning instance.
+
+- Option: `enable_spook_api`, off by default and shown only when Spook's API is
+  registered or already enabled. Enabling it while Spook is not loaded returns
+  `spook_unavailable`. `saved_llm_apis` appends `spook` to `llm_hass_api` only
+  because Spook's repair reads that list; the runtime never passes it to HA.
+- Access is what Spook enforces, so nothing is offered that only fails. Spook
+  refuses every tool for non-admin users, and without a user it refuses writes
+  and tools about people. `async_spook_caller_status` returns `full` for
+  administrators and `look_only` for a registered satellite in `mcp_satellites`
+  (shared with MCP; `mcp_allow_users` does not apply). Everyone else, including
+  no-user AI Tasks, gets a reason string, fixed prompt guidance, and no tools.
+  `async_call_spook_tool` repeats the check on every call, as does the send step.
+- Tools keep Spook's names (`spook__<name>`, at most 35 characters today;
+  `_SDK_NAME` accepts 57). A repeated name is skipped. Tools over
+  `SPOOK_MAX_SCHEMA_BYTES` or `SPOOK_MAX_DESCRIPTION` are skipped rather than
+  silently truncating schemas or tool instructions; oversized descriptions count
+  toward the incomplete-catalog notice.
+- `async_spook_tools` converts at most `SPOOK_MAX_INSPECTED` tools and keeps
+  `SPOOK_MAX_TOOLS`. Everything else the caller may use is counted in `skipped`
+  and reported by `spook_request_notice` (a count only, even with no tools left).
+  Spook's `api_prompt` is kept only for administrators and read through the
+  `spook_api` section of the context tool, rechecked on each read.
+- Call errors are logged by category only. A write that fails or raises gets
+  `MAY_HAVE_COMPLETED`, and a write call sets the same timeout flag as MCP writes.
+  `disabled` and `spook_unavailable` statuses are reported as such, not as caller
+  denial.
+- Spook has more than 200 tools, so a set over `MCP_EAGER_TOOLS` or
+  `MCP_EAGER_DEFINITION_BYTES` uses `defer="auto"` like MCP. MCP and Spook
+  share the eager threshold: if their combined count or serialized definition
+  size exceeds it, both remote catalogs are deferred. Results are cut by the
+  MCP bound (`MCP_MAX_RESULT_BYTES`) with the error name `spook_tool_error`.
+- Tests: `tests/test_spook_tools.py` runs a fake admin-only `SpookAPI` through
+  real HA. Set `HA_COPILOT_SPOOK_SRC` to a checkout of `frenck/spook` to also
+  check, for every loadable tool and caller, that what is offered equals what
+  Spook's own `_async_refusal` accepts. Ten Supervisor-only tools require
+  `aiohasupervisor` and are not loaded in this test environment; unexpected
+  import failures fail the test, and at least 200 tools must load. The native
+  tool-search contract also runs with Spook names. CI fetches the
+  `SPOOK_COMMIT` in `.github/workflows/validate.yml` and runs this check; change
+  the commit to test a newer Spook.
+
 ### Remote MCP tools
 
 `mcp_tools.py` exposes tools from HA's `mcp` client integration. Each MCP config

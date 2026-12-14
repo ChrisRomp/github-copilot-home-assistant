@@ -172,7 +172,7 @@ def ha_boundary(monkeypatch):
         spec.loader.exec_module(module)
         return module
 
-    for dependency in ("llm_api", "mcp_tools"):
+    for dependency in ("llm_api", "mcp_tools", "spook_tools"):
         api_path = (
             Path(__file__).parents[1]
             / "custom_components/github_copilot"

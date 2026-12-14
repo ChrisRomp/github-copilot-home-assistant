@@ -8,13 +8,18 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
-from .const import CONF_ENABLE_DEVICE_CONTROL, CONF_ENABLE_HOME_ASSISTANT_API
+from .const import (
+    CONF_ENABLE_DEVICE_CONTROL,
+    CONF_ENABLE_HOME_ASSISTANT_API,
+    CONF_ENABLE_SPOOK_API,
+)
 
 if TYPE_CHECKING:
     from homeassistant.core import Context, HomeAssistant
 
 ASSIST_API = "assist"
 HOME_ASSISTANT_API = "homeassistant"
+SPOOK_API = "spook"
 ADMIN_REQUIRED = "No Home Assistant user is linked to this request."
 ADMIN_REQUIRED_DIAGNOSTIC = (
     "No Home Assistant user is linked to this request. Use an administrator "
@@ -56,6 +61,19 @@ def selected_llm_apis(options: Mapping[str, Any]) -> list[str] | None:
     apis = [ASSIST_API] if options.get(CONF_ENABLE_DEVICE_CONTROL) else []
     if options.get(CONF_ENABLE_HOME_ASSISTANT_API) and home_assistant_api_supported():
         apis.append(HOME_ASSISTANT_API)
+    return apis or None
+
+
+def saved_llm_apis(options: Mapping[str, Any]) -> list[str] | None:
+    """Return the APIs to record in `llm_hass_api`, which Spook reads.
+
+    Spook's repair looks for assistants with Home Assistant's API selected and
+    not Spook's. Spook's tools are not requested through Home Assistant's
+    merged API at runtime: that API refuses callers who are not administrators.
+    """
+    apis = selected_llm_apis(options) or []
+    if options.get(CONF_ENABLE_SPOOK_API):
+        apis.append(SPOOK_API)
     return apis or None
 
 

@@ -14,6 +14,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import (
     CONF_ENABLE_DEVICE_CONTROL,
     CONF_ENABLE_HOME_ASSISTANT_API,
+    CONF_ENABLE_SPOOK_API,
     DOMAIN,
     NAME,
 )
@@ -43,8 +44,10 @@ class GitHubCopilotConversationEntity(conversation.ConversationEntity):
     def __init__(self, entry: ConfigEntry) -> None:
         self.entry = entry
         self._attr_unique_id = entry.entry_id
-        if entry.options.get(CONF_ENABLE_DEVICE_CONTROL) or entry.options.get(
-            CONF_ENABLE_HOME_ASSISTANT_API
+        if (
+            entry.options.get(CONF_ENABLE_DEVICE_CONTROL)
+            or entry.options.get(CONF_ENABLE_HOME_ASSISTANT_API)
+            or entry.options.get(CONF_ENABLE_SPOOK_API)
         ):
             self._attr_supported_features = (
                 conversation.ConversationEntityFeature.CONTROL

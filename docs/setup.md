@@ -117,17 +117,20 @@ satellites** is off. These optional capabilities are **off or empty by default**
 | **MCP servers available to Copilot** | Lets Home Assistant administrators use the selected servers' read-only tools in conversations and data tasks. The tools are not limited to Assist-exposed entities. It is **empty by default**. |
 | **MCP servers allowed to use write tools** | Also provides tools that a selected server does not mark as read-only. These tools can change data on the remote service. It is **empty by default**. |
 | **Allow other signed-in users to use MCP tools** | Lets signed-in users who are not administrators use the selected servers. It is **off by default**. |
-| **Assist satellites allowed to use MCP tools** | Lets requests without a signed-in user from these registered satellites use the selected servers, including any write tools you allow. This trusts the endpoint, not the speaker. AI Tasks without a signed-in user never get MCP tools. It is **empty by default**. |
+| **Assist satellites allowed to use MCP and Spook tools** | Lets requests without a signed-in user from these registered satellites use the selected servers, including any write tools you allow. This trusts the endpoint, not the speaker. AI Tasks without a signed-in user never get MCP tools. It is **empty by default**. |
+| **Allow Spook tools** | Lets Home Assistant administrators use [Spook](https://spook.boo/ai-agents)'s tools in conversations and data tasks. Spook's own settings decide which tools exist. Not restricted to Assist-exposed entities. It is **off by default** and appears only when Spook is installed. |
 | **Enable shared memory** | **Off by default.** Automatically remembers durable household facts for all callers of this entry's conversation agent. Stored in Home Assistant; not private per-user. Independent of device/admin tools; AI Tasks never receive memory. |
 | **Additional instructions** | Instructions for conversations only, such as "Keep replies brief and use Celsius." AI Tasks use the instructions supplied by each action. |
 
-The four MCP settings appear when Home Assistant's
+The MCP settings appear when Home Assistant's
 [Model Context Protocol integration](https://www.home-assistant.io/integrations/mcp/)
 has registered a server, or when Copilot has a saved server selection. The
 2026.12 example below shows a disposable **Household Notes** server selected
 for read-only tools. Write access, other signed-in users, and voice satellites
 are not enabled. For servers that can edit Home Assistant configuration, see
 [remote MCP tools](usage.md#remote-mcp-tools).
+
+The satellite list also applies to Spook. See [Spook tools](usage.md#spook-tools).
 
 ![MCP options with Household Notes selected for Copilot but not for write tools, other signed-in users switched off, and no allowed satellites.](images/setup/configure-mcp.png)
 

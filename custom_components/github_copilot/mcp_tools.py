@@ -364,7 +364,11 @@ def mcp_tools_deferred(bindings: list[McpToolBinding]) -> bool:
     )
 
 
-def _bounded(data: dict[str, Any]) -> dict[str, Any]:
+def _bounded(
+    data: dict[str, Any],
+    error: str = "mcp_tool_error",
+    failure_text: str = CALL_FAILED,
+) -> dict[str, Any]:
     """Bound the final serialized result, including escaping of the preview."""
     try:
         # HA 2026.10 keeps Pydantic objects such as AnyUrl in MCP results, and
@@ -377,13 +381,13 @@ def _bounded(data: dict[str, Any]) -> dict[str, Any]:
                 return normalized
         text = json.dumps(data, ensure_ascii=False, default=str)
     except (TypeError, ValueError):
-        return {"error": "result_serialization_failed", "error_text": CALL_FAILED}
+        return {"error": "result_serialization_failed", "error_text": failure_text}
     # Only fixed values go in the envelope; remote text stays in the preview.
     envelope: dict[str, Any] = {"status": "incomplete", "reason": "result_too_large"}
     if "error" in data:
-        envelope["error"] = "mcp_tool_error"
-        if data.get("error_text") == WRITE_FAILED:
-            envelope["error_text"] = WRITE_FAILED
+        envelope["error"] = error
+        if str(data.get("error_text") or "").endswith(MAY_HAVE_COMPLETED):
+            envelope["error_text"] = data["error_text"]
             # The notice is already in the envelope; preview only the result.
             text = json.dumps(data.get("result"), ensure_ascii=False, default=str)
     limit = MCP_MAX_RESULT_BYTES

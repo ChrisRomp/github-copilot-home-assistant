@@ -8,6 +8,7 @@ import pytest
 from custom_components.github_copilot.const import (
     CONF_ENABLE_DEVICE_CONTROL,
     CONF_ENABLE_HOME_ASSISTANT_API,
+    CONF_ENABLE_SPOOK_API,
     CONF_PROMPT,
     DOMAIN,
     NAME,
@@ -53,6 +54,16 @@ def test_administrator_tools_also_advertise_control(ha_boundary):
         SimpleNamespace(
             entry_id="entry", options={CONF_ENABLE_HOME_ASSISTANT_API: True}
         )
+    )
+    assert entity._attr_supported_features == (
+        module.conversation.ConversationEntityFeature.CONTROL
+    )
+
+
+def test_spook_tools_also_advertise_control(ha_boundary):
+    module = ha_boundary.load("conversation")
+    entity = module.GitHubCopilotConversationEntity(
+        SimpleNamespace(entry_id="entry", options={CONF_ENABLE_SPOOK_API: True})
     )
     assert entity._attr_supported_features == (
         module.conversation.ConversationEntityFeature.CONTROL

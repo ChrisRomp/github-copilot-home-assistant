@@ -228,6 +228,40 @@ async def test_initial_form_hides_unavailable_administrator_tools(flow_setup):
     )
 
 
+async def test_initial_setup_offers_spook_only_when_installed(
+    flow_setup, ha_boundary, monkeypatch
+):
+    monkeypatch.setattr(ha_boundary.llm, "LLM_API_ASSIST", "assist", raising=False)
+    monkeypatch.setattr(flow_setup.module, "registered_spook_api", lambda hass: None)
+    form = await flow_setup.flow.async_step_pat({"token": "github_pat_test"})
+    assert "enable_spook_api" not in form["data_schema"].schema
+    assert "enable_spook_api" not in form["data_schema"]({"model": "gpt-6-luna"})
+    assert form["description_placeholders"]["spook_docs_url"].startswith("https://")
+
+    monkeypatch.setattr(
+        flow_setup.module, "registered_spook_api", lambda hass: object()
+    )
+    form = await flow_setup.flow.async_step_model()
+    submitted = form["data_schema"]({"model": "gpt-6-luna"})
+    # Off unless the owner chooses it.
+    assert submitted["enable_spook_api"] is False
+    result = await flow_setup.flow.async_step_model(submitted)
+    assert "enable_spook_api" not in result["options"]
+    assert result["options"]["llm_hass_api"] is None
+
+    submitted["enable_spook_api"] = True
+    result = await flow_setup.flow.async_step_model(submitted)
+    assert result["options"]["enable_spook_api"] is True
+    # Spook's repair looks for its API next to Home Assistant's in this list.
+    assert result["options"]["llm_hass_api"] == ["spook"]
+
+    # Spook was removed while the form was open.
+    monkeypatch.setattr(flow_setup.module, "registered_spook_api", lambda hass: None)
+    refused = await flow_setup.flow.async_step_model(submitted)
+    assert refused["type"] == "form"
+    assert refused["errors"] == {"enable_spook_api": "spook_unavailable"}
+
+
 @pytest.mark.parametrize("filename", ["strings.json", "translations/en.json"])
 def test_initial_options_have_matching_translations(filename):
     component = Path(__file__).parents[1] / "custom_components/github_copilot"
