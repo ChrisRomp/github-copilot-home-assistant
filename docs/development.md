@@ -515,11 +515,13 @@ calls the owning instance.
   the MCP bound (`MCP_MAX_RESULT_BYTES`) with the error name `spook_tool_error`.
 - Tests: `tests/test_spook_tools.py` runs a fake admin-only `SpookAPI` through
   real HA. Set `HA_COPILOT_SPOOK_SRC` to a checkout of `frenck/spook` to also
-  check, for every real tool and caller, that what is offered equals what
-  Spook's own `_async_refusal` accepts. The native tool-search contract also
-  runs with Spook names. CI fetches the `SPOOK_COMMIT` in
-  `.github/workflows/validate.yml` and runs this check; change the commit to
-  test a newer Spook.
+  check, for every loadable tool and caller, that what is offered equals what
+  Spook's own `_async_refusal` accepts. Ten Supervisor-only tools require
+  `aiohasupervisor` and are not loaded in this test environment; unexpected
+  import failures fail the test, and at least 200 tools must load. The native
+  tool-search contract also runs with Spook names. CI fetches the
+  `SPOOK_COMMIT` in `.github/workflows/validate.yml` and runs this check; change
+  the commit to test a newer Spook.
 
 ### Remote MCP tools
 

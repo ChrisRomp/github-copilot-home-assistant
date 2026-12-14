@@ -230,9 +230,14 @@ def _load_real_spook_tools():
                 importlib.import_module(
                     f"custom_components.spook.{relative.replace('/', '.')}"
                 )
-            except ImportError:
-                # Tools for add-ons need packages that only a Supervisor has.
-                continue
+            except ModuleNotFoundError as err:
+                # Only Supervisor tools require this dependency; other import
+                # failures must fail the contract test instead of hiding tools.
+                if (
+                    err.name != "aiohasupervisor"
+                    or not relative.startswith("ectoplasms/hassio/tools/")
+                ):
+                    raise
 
     def subclasses(cls):
         for subclass in cls.__subclasses__():
@@ -274,7 +279,7 @@ async def test_real_spook_refuses_everything_the_integration_does_not_offer(tmp_
                 # handed tools that can only fail, and never widens access.
                 assert offered == (refusal is None), (tool.name, caller)
                 outcome[caller, offered] += 1
-        assert len(tool_classes) > 100
+        assert len(tool_classes) >= 200
         assert outcome["administrator", True] == len(tool_classes)
         assert outcome["signed-in user", True] == 0
         # Writes and tools about people are the part of the catalog Spook keeps
