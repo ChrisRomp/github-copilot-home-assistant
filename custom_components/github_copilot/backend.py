@@ -1046,10 +1046,6 @@ class ConversationBackend:
                     raise HomeAssistantError("Remote MCP tool access changed.")
                 if spook_status in (SPOOK_FULL, SPOOK_LOOK_ONLY) and (
                     await spook_status_now() != spook_status
-                    or (
-                        spook is not None
-                        and registered_spook_api(self.hass) is not spook.api
-                    )
                 ):
                     raise HomeAssistantError("Spook tool access changed.")
                 if request_notice:

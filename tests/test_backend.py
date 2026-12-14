@@ -4961,6 +4961,29 @@ async def test_spook_outage_still_isolates_revoked_caller(setup, monkeypatch):
     await assert_clean(setup)
 
 
+async def test_spook_unload_after_discovery_does_not_abort_chat_turn(
+    setup, monkeypatch
+):
+    api = spook_api([spook_tool("look")])
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+
+    async def unload_after_discovery(_tools):
+        register_apis(setup, monkeypatch)
+
+    setup.session.set_tools.side_effect = unload_after_discovery
+    _, results = await call_tools(setup, [("look", {})], lambda: turn(setup))
+
+    assert results["look"].result_type == "failure"
+    payload = json.loads(results["look"].text_result_for_llm.split("\n\n", 1)[1])
+    assert payload == {
+        "error": "_HomeAssistantError",
+        "error_text": "Spook is unavailable in Home Assistant.",
+    }
+    setup.session.send_and_wait.assert_awaited_once()
+    await assert_clean(setup)
+
+
 async def test_a_large_spook_catalog_is_deferred_behind_tool_search(setup, monkeypatch):
     api = spook_api([spook_tool(f"tool_{index}") for index in range(40)])
     enable_spook(setup, monkeypatch, api)
