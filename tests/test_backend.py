@@ -4919,6 +4919,63 @@ async def test_spook_calls_are_rechecked_and_results_are_bounded(setup, monkeypa
     await assert_clean(setup)
 
 
+@pytest.mark.parametrize("when", ["at_start", "mid_turn"])
+async def test_a_deactivated_administrator_gets_no_spook_tools(
+    setup, monkeypatch, when
+):
+    api = spook_api([spook_tool("first"), spook_tool("second")])
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True, is_active=when == "mid_turn")
+
+    async def call_tool(tool_input):
+        set_caller(setup, is_admin=True, is_active=False)
+        return SimpleNamespace(data={"ok": True}, error=False)
+
+    api.instance.async_call_tool.side_effect = call_tool
+    calls = [] if when == "at_start" else [("first", {}), ("second", {})]
+    observed, results = await call_tools(setup, calls, lambda: turn(setup))
+
+    if when == "at_start":
+        assert not spook_names(observed)
+        assert api.instance.async_call_tool.await_count == 0
+    else:
+        second = json.loads(results["second"].text_result_for_llm.split("\n\n", 1)[1])
+        assert second["error_text"] == "Spook tools are not available for this request."
+        assert api.instance.async_call_tool.await_count == 1
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("change", ["removed_from_list", "disabled_or_deleted"])
+async def test_a_satellite_loses_spook_tools_when_its_access_is_revoked(
+    setup, monkeypatch, change
+):
+    api = spook_api([spook_tool("first"), spook_tool("second")])
+    enable_spook(setup, monkeypatch, api, mcp_satellites=["reg-kitchen"])
+    set_caller(setup, is_admin=True)
+    spook_module = sys.modules["custom_components.github_copilot.spook_tools"]
+
+    async def call_tool(tool_input):
+        if change == "removed_from_list":
+            setup.entry.options = {**setup.entry.options, "mcp_satellites": []}
+        else:
+            monkeypatch.setattr(spook_module, "satellite_registry_id", lambda *_: None)
+        return SimpleNamespace(data={"ok": True}, error=False)
+
+    api.instance.async_call_tool.side_effect = call_tool
+    _, results = await call_tools(
+        setup,
+        [("first", {}), ("second", {})],
+        lambda: setup.backend.async_handle_message(
+            "agent", satellite_request(), setup.chat
+        ),
+    )
+
+    second = json.loads(results["second"].text_result_for_llm.split("\n\n", 1)[1])
+    assert second["error_text"] == "Spook tools are not available for this request."
+    assert api.instance.async_call_tool.await_count == 1
+    await assert_clean(setup)
+
+
 async def test_spook_access_lost_before_send_blocks_a_cached_session(
     setup, monkeypatch
 ):
@@ -5000,6 +5057,9 @@ async def test_spook_call_failures_are_sanitized_and_warn_for_writes(
     )
     warns = "may already have completed" in payload.get("error_text", "")
     assert warns is (not read_only and failure != "invalid")
+    # Only raised exceptions are stripped. A tool's own error result is data
+    # Spook meant for the model, so it is passed on.
+    assert ("try again" in text) is (failure == "error_result")
     await assert_clean(setup)
 
 

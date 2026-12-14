@@ -146,7 +146,9 @@ including the instructions you set in Spook's AI agent settings. It is cut at
 covers tools they cannot use.
 
 A failed Spook action may already have taken effect, so Copilot is told to check
-before it repeats one. Details of Spook errors are not passed on or logged.
+before it repeats one. If a Spook call raises an error, its details are not
+passed on or logged, only the kind of error. If a tool returns its own error
+result, Copilot sees that result, because Spook writes it for the model.
 
 Spook's `camera_look` tool asks a vision model to describe a camera. If an AI
 Task in this integration calls it and Spook uses this same entry as the vision
