@@ -133,6 +133,10 @@ Spook allows its tools only for administrators, and the same rules apply here:
   endpoint, not the speaker.
 - **AI Tasks without a signed-in user:** never.
 
+When enabled, Spook also marks this as a control-capable Assist agent so Home
+Assistant's local-intent filtering can route matching requests to Copilot. This
+does not grant additional tools; the caller and tool limits above still apply.
+
 Spook's own settings still apply, such as look-only mode or tools you switched
 off. The integration checks the caller and the option again before each call.
 If Spook unloads or you turn the option off, new calls fail and chat and device
