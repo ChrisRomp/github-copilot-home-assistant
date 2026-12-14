@@ -21,7 +21,7 @@ the Home Assistant project.**
 
 ## Requirements
 
-- Home Assistant 2026.10.0 or newer, with a supported 64-bit OS/runtime and
+- Home Assistant 2026.12.0 or newer, with a supported 64-bit OS/runtime and
   outbound access to GitHub. Linux ARM64 and x86-64 are supported; 32-bit is not.
 - A GitHub account with GitHub Copilot access. Organization policies and model
   availability apply, as do your plan's usage limits.
@@ -32,18 +32,12 @@ This integration supplies the conversation agent, not a complete voice pipeline.
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
-Search for **GitHub Copilot** in **Settings > Marketplace** (Home Assistant
-2026.11 or newer) or HACS (2026.10), then select the integration and download or
-install it. It is included in the default catalog; no custom repository is needed.
+Search for **GitHub Copilot** in **Settings > Marketplace**, then select the
+integration and download or install it. It is included in the default catalog; no custom repository is needed.
 
 The button above opens the repository directly in Marketplace or HACS.
 Review and confirm the installation there, then **restart Home Assistant**
 before continuing to setup.
-
-| Home Assistant | Where to install | Restart after first install |
-| --- | --- | --- |
-| 2026.11 or newer | **Settings > Marketplace** | If instructed |
-| 2026.10 | HACS, installed separately | Yes |
 
 For manual installation, copy `custom_components/github_copilot/` into
 `<config>/custom_components/github_copilot/` and restart Home Assistant.
@@ -61,7 +55,7 @@ For a step-by-step walkthrough with screenshots, see the
 3. Choose a **Conversation model** and, optionally, a different **AI Task model**.
    The task timeout defaults to 180 seconds. You can also enable
    **Allow control of Assist-exposed devices**, optionally enable administrator
-   tools on Home Assistant 2026.11 or newer, and provide conversation-only
+   tools, and provide conversation-only
    **Additional instructions**.
 4. Under **Settings > Voice assistants**, add or edit an assistant and select
    **GitHub Copilot** as its conversation agent.
@@ -132,8 +126,8 @@ troubleshooting.
 
 ## Updates and help
 
-Install updates from **Settings > Updates** on 2026.11 or newer, or through HACS
-on 2026.10. Restart after updating an already-loaded integration.
+Install updates from **Settings > Updates**. Restart after updating an
+already-loaded integration.
 
 For model or quota errors, check **Settings > Repairs**. For other problems,
 see [troubleshooting](docs/usage.md#troubleshooting) or

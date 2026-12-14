@@ -8,11 +8,11 @@ design reference; read the relevant section before changing a subsystem.
 ## Build, test, and lint
 
 Use Python 3.14.2 or newer. CI (`.github/workflows/validate.yml`) tests the HA
-versions in its matrix, currently 2026.10.0 (minimum) and 2026.11.0. Use a
+versions in its matrix, currently 2026.12.0 (minimum) and 2026.12.2. Use a
 separate virtual environment for each HA version.
 
 ```sh
-python -m pip install -e '.[dev]' 'homeassistant==2026.11.0'
+python -m pip install -e '.[dev]' 'homeassistant==2026.12.2'
 ruff check .
 ruff format --check .
 pytest                                   # unit tests; real-HA contracts skip
@@ -103,9 +103,9 @@ HA_COPILOT_NATIVE_TESTS=1 pytest tests/test_sdk_contract.py  # cached SDK runtim
   workers, Recorder executor jobs) before releasing locks or resources. Shield
   cleanup from caller cancellation.
 - **HA version differences:** The code must work on every CI matrix version.
-  For example, Recorder applies `descending` after the limit on 2026.10 but not
-  on 2026.11, and admin APIs exist only on 2026.11 or newer. Gate behavior on
-  probed capability, and expect some admin-contract skips on 2026.10.
+  Gate behavior that differs between versions on probed capability, not on
+  version strings. 2026.12.0 is the minimum, so the admin API is always present;
+  the probes that remain are defensive.
 - **Releases:** Keep `version` in `pyproject.toml` and `manifest.json` equal
   and matching the release tag. Keep `strings.json` identical to
   `translations/en.json`; a test enforces this.

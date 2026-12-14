@@ -6,11 +6,11 @@ For user-facing setup and behavior, see the [README](../README.md) and
 ## Environment and checks
 
 Development requires Python 3.14.2 or newer. The validation workflow tests Home
-Assistant 2026.10.0, the minimum supported version, and 2026.11.0. Run these
+Assistant 2026.12.0, the minimum supported version, and 2026.12.2. Run these
 commands from the repository root:
 
 ```sh
-python -m pip install -e '.[dev]' 'homeassistant==2026.11.0'
+python -m pip install -e '.[dev]' 'homeassistant==2026.12.2'
 pytest
 ruff check .
 ruff format --check .

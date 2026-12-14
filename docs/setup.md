@@ -8,13 +8,10 @@ conversation agent for a Home Assistant voice assistant.
 
 You need:
 
-- Home Assistant 2026.10.0 or newer on a supported 64-bit Linux runtime
+- Home Assistant 2026.12.0 or newer on a supported 64-bit Linux runtime
   (ARM64 or x86-64), with outbound access to GitHub.
 - A GitHub account with Copilot access. Your plan's usage limits, model
   availability, and organization policies still apply.
-- Home Assistant Marketplace on 2026.11 or newer, or
-  [HACS](https://www.hacs.xyz/docs/use/download/download/) installed separately
-  on 2026.10.
 
 For data handling and retention details, see
 [conversation data and privacy](usage.md#conversation-data-and-privacy).
@@ -24,8 +21,7 @@ For data handling and retention details, see
 **GitHub Copilot** is included in the default catalog; no custom repository is
 needed.
 
-1. Open **Settings > Marketplace** on Home Assistant 2026.11 or newer, or HACS
-   on 2026.10.
+1. Open **Settings > Marketplace**.
 2. Search for **GitHub Copilot** and open its listing.
 3. Select **Install** in Marketplace, or **Download** in HACS, and confirm.
 
@@ -102,13 +98,12 @@ how the conversation agent and AI Task entity behave.
 
 ![GitHub Copilot options with separate conversation and AI Task model dropdowns, a 180-second task timeout, access settings, Additional instructions, and Submit.](images/setup/configure-integration.png)
 
-This Home Assistant 2026.11 example uses an illustrative model list and a
+This Home Assistant 2026.12 example uses an illustrative model list and a
 registered bedroom satellite, with no MCP server configured. Your model list
 comes from your Copilot account. The screenshot shows device control,
 history access for one satellite, shared
 memory, and administrator tools enabled; **Allow history from all Assist
 satellites** is off. These optional capabilities are **off or empty by default**.
-Administrator tools require Home Assistant 2026.11 or newer.
 
 | Setting | What to choose |
 | --- | --- |
@@ -116,7 +111,7 @@ Administrator tools require Home Assistant 2026.11 or newer.
 | **AI Task model** | Optionally choose a different model for automations. Initially defaults to the conversation model, but later changes to the conversation model do not change it. |
 | **AI Task timeout (seconds)** | Defaults to 180 seconds. This does not change Assist's 60-second timeout. |
 | **Allow control of Assist-exposed devices** | Allows conversations and AI Tasks to use Assist-exposed tools. It is **off by default**. |
-| **Allow Home Assistant administrator tools** | On HA 2026.11 or newer, allows administrator-authenticated conversations and data tasks to access logs, history and configuration, and perform administrative actions. Access is not restricted to Assist-exposed entities. It is **off by default**. |
+| **Allow Home Assistant administrator tools** | Allows administrator-authenticated conversations and data tasks to access logs, history and configuration, and perform administrative actions. Access is not restricted to Assist-exposed entities. It is **off by default**. |
 | **Assist satellites allowed to read history** | Lets selected, registered satellite endpoints make read-only history requests for currently Assist-exposed entities when no Home Assistant user is linked. The endpoint does not identify the speaker; anyone or any integration able to use it can ask about that history. It is **empty by default**. |
 | **Allow history from all Assist satellites** | Extends the same read-only access to all current and future satellite endpoints. Use only if every endpoint is trusted; it is **off by default**. |
 | **MCP servers available to Copilot** | Lets Home Assistant administrators use the selected servers' read-only tools in conversations and data tasks. The tools are not limited to Assist-exposed entities. It is **empty by default**. |
@@ -129,7 +124,7 @@ Administrator tools require Home Assistant 2026.11 or newer.
 The four MCP settings appear when Home Assistant's
 [Model Context Protocol integration](https://www.home-assistant.io/integrations/mcp/)
 has registered a server, or when Copilot has a saved server selection. The
-2026.11 example below shows a disposable **Household Notes** server selected
+2026.12 example below shows a disposable **Household Notes** server selected
 for read-only tools. Write access, other signed-in users, and voice satellites
 are not enabled. For servers that can edit Home Assistant configuration, see
 [remote MCP tools](usage.md#remote-mcp-tools).
