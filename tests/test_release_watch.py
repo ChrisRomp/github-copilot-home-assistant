@@ -629,10 +629,10 @@ def test_install_supported_mode_uses_dev_extra_and_component_requirements(
 ):
     pip_calls, run_calls, sleeps = _mock_install(monkeypatch)
 
-    watch.install("supported", "2026.11.0")
+    watch.install("supported", "2026.12.0")
 
     assert pip_calls == [
-        ("-e", f"{watch.REPO_ROOT}[dev]", "homeassistant==2026.11.0"),
+        ("-e", f"{watch.REPO_ROOT}[dev]", "homeassistant==2026.12.0"),
         ("ha-component==1",),
     ]
     assert any(
@@ -651,7 +651,7 @@ def test_install_watch_mode_keeps_dev_dependencies_and_checks_retries(monkeypatc
     watch.install("watch", "2026.12.0b1")
 
     assert pip_calls[0][0] == "homeassistant==2026.12.0b1"
-    assert "homeassistant>=2026.10.0,<2026.12.0" not in pip_calls[0]
+    assert "homeassistant>=2026.12.0,<2027.1.0" not in pip_calls[0]
     assert "github-copilot-sdk==1.0.31" in pip_calls[0]
     assert any(requirement.startswith("pytest") for requirement in pip_calls[0])
     assert pip_calls[1] == ("--no-deps", "-e", str(watch.REPO_ROOT))

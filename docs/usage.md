@@ -19,7 +19,7 @@ Device control is disabled by default and is limited to entities exposed to
 Home Assistant Assist. Additional instructions are literal text;
 Home Assistant templates are not expanded.
 
-On Home Assistant 2026.11 or newer, **Allow Home Assistant administrator tools**
+**Allow Home Assistant administrator tools**
 is a separate opt-in for conversations and data tasks. It allows access to logs,
 history, configuration, and administrative actions such as reloading integrations.
 This access is not limited to Assist-exposed entities, even if device control is
@@ -30,9 +30,11 @@ Other users can still chat and use enabled Assist tools, but administrator tools
 are unavailable to them. Automations and voice requests may not identify an
 administrator, so these tools may be unavailable there too.
 
-The option is hidden on older HA versions. If HA is downgraded after enabling
-it, the agent continues without administrator tools and reports the restriction;
-disable the option or upgrade HA to remove the warning.
+Versions below 2026.12 are not supported. HA 2026.11 still has the
+administrator API, so the option may keep working there. If HA is downgraded
+below 2026.11 after enabling it, the agent continues without administrator tools
+and reports the restriction; disable the option or upgrade HA to remove the
+warning.
 
 ## Voice satellite history
 
@@ -339,13 +341,12 @@ and the image model when reported. Home Assistant keeps generated images until
 you delete them, so repeated generation increases disk usage. An expired image
 URL does not delete the saved image.
 
-On HA 2026.11 or later, use the administrator-only
+Use the administrator-only
 [`ai_task.clear_images`](https://www.home-assistant.io/actions/ai_task.clear_images/)
 action to remove generated images. Set `days: 30`, for example, to delete images
 older than 30 days; **omitting `days` deletes all images in the folder**. Run it
 manually or schedule it in your own automation. This integration does not schedule
-media cleanup, and the action is unavailable on our minimum supported HA version,
-2026.10.0.
+media cleanup.
 
 Cleanup covers the shared AI Task image folder across all providers, not just
 GitHub Copilot, and does not protect images referenced by dashboards or
@@ -420,9 +421,12 @@ Do not delete Home Assistant storage folders while it is running.
 
 ## Updates and existing installations
 
-On Home Assistant 2026.11 or newer, updates appear under **Settings > Updates**.
-On 2026.10, use HACS to update. Restart Home Assistant after updating an
-already-loaded integration.
+Updates appear under **Settings > Updates**. Restart Home Assistant after
+updating an already-loaded integration.
+
+Home Assistant 2026.12.0 is the minimum supported version for new releases.
+Releases before the one that raised it keep working on Home Assistant 2026.10
+and 2026.11, but they only receive fixes for major bugs.
 
 Updating does not select any [MCP servers](#remote-mcp-tools) or grant write,
 non-administrator, or satellite access. To use a server you already have in
@@ -433,11 +437,9 @@ disabled for existing entries unless **Enable shared memory** is turned on in
 the integration's options. Existing conversation, AI Task, and tool settings
 are preserved.
 
-Version 0.4.0 adds optional administrator tools on Home Assistant 2026.11 or
-newer. They remain disabled for existing entries unless enabled in the
+Version 0.4.0 adds optional administrator tools. They remain disabled for existing entries unless enabled in the
 integration's options, and each request requires an authenticated administrator.
 Existing conversation, AI Task, and Assist device-control settings are preserved.
-Home Assistant 2026.10 remains supported without administrator tools.
 
 Upgrading from 0.2.x to 0.3.0 adds an AI Task entity to each existing entry without
 another sign-in. Its model is initially copied from the saved conversation model
