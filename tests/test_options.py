@@ -1,6 +1,8 @@
 """Options selection tests with the HA flow boundary replaced by a double."""
 
+import json
 import sys
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -646,6 +648,17 @@ async def test_spook_option_needs_spook_and_is_recorded_for_its_repair(
     form = await setup.flow.async_step_init()
     assert {"enable_spook_api", "mcp_satellites"} <= _field_names(form)
     assert "mcp_allow_users" not in _field_names(form)
+    # Home Assistant rejects literal URLs in translations, so the link is passed in.
+    component = Path(__file__).parents[1] / "custom_components/github_copilot"
+    for filename in ("strings.json", "translations/en.json"):
+        translations = json.loads((component / filename).read_text())
+        text = translations["options"]["step"]["init"]["data_description"][
+            "enable_spook_api"
+        ]
+        assert "://" not in text
+        assert "(https://spook.boo/ai-agents)" in text.format(
+            **form["description_placeholders"]
+        )
     submitted = form["data_schema"]({})
     assert submitted["enable_spook_api"] is False
     submitted.update(enable_spook_api=True, mcp_satellites=["reg-kitchen"])

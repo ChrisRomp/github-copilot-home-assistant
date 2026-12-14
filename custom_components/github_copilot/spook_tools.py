@@ -18,12 +18,15 @@ than Spook allows:
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+import probatio
+import voluptuous as vol
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import llm
 
@@ -31,15 +34,19 @@ from .const import (
     CONF_ENABLE_SPOOK_API,
     CONF_MCP_SATELLITES,
     MCP_MAX_DESCRIPTION,
+    SPOOK_MAX_INSPECTED,
+    SPOOK_MAX_PROMPT,
     SPOOK_MAX_SCHEMA_BYTES,
     SPOOK_MAX_TOOLS,
 )
 from .history import satellite_registry_id
-from .mcp_tools import _bounded, mcp_tools_deferred
+from .mcp_tools import MAY_HAVE_COMPLETED, _bounded, mcp_tools_deferred
 from .schema import convert_tool_schema
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
+
+_LOGGER = logging.getLogger(__name__)
 
 SPOOK_API_ID = "spook"
 SPOOK_API_CLASS = "SpookAPI"
@@ -52,6 +59,9 @@ CALLER_NOT_ALLOWED = "Spook tools are not available for this request."
 SPOOK_DISABLED = "Spook tools are disabled for this agent."
 SPOOK_UNAVAILABLE = "Spook is unavailable in Home Assistant."
 TOOL_NOT_ALLOWED = "This Spook tool is not available for this request."
+CALL_FAILED = "The Spook tool could not complete this request."
+INVALID_ARGUMENTS = "The arguments are not valid for this Spook tool."
+WRITE_FAILED = "Spook reported an error." + MAY_HAVE_COMPLETED
 
 
 @dataclass(frozen=True)
@@ -73,6 +83,7 @@ class SpookTools:
     instance: Any
     bindings: list[SpookToolBinding]
     skipped: int = 0
+    prompt: str = ""
 
 
 def is_spook_api(api: Any) -> bool:
@@ -176,19 +187,45 @@ async def async_spook_tools(
     # HA dispatches by name to the first match, so a repeated name is ambiguous.
     counts = Counter(str(tool.name) for tool in instance.tools)
     bindings = []
+    inspected = 0
     skipped = 0
     for tool in instance.tools:
-        if counts[str(tool.name)] > 1:
+        if not spook_tool_allowed(tool, access):
+            continue
+        # Bound the conversion work, and count what the model will not see.
+        if (
+            counts[str(tool.name)] > 1
+            or len(bindings) >= SPOOK_MAX_TOOLS
+            or inspected >= SPOOK_MAX_INSPECTED
+        ):
             skipped += 1
-        elif spook_tool_allowed(tool, access):
-            if binding := _binding(tool, instance):
-                bindings.append(binding)
-            else:
-                skipped += 1
+            continue
+        inspected += 1
+        if binding := _binding(tool, instance):
+            bindings.append(binding)
+        else:
+            skipped += 1
+    if not bindings and not skipped:
+        return None
+    # The prompt names tools and carries the owner's instructions. It is written
+    # for everything Spook hands an administrator, so only they get it.
+    prompt = (
+        str(getattr(instance, "api_prompt", "") or "")[:SPOOK_MAX_PROMPT]
+        if access == SPOOK_FULL
+        else ""
+    )
+    return SpookTools(api, instance, bindings, skipped, prompt)
+
+
+def spook_request_notice(spook: SpookTools | None) -> str:
+    """Return fixed integration text with a count only, never tool data."""
+    if spook is None or not spook.skipped:
+        return ""
     return (
-        SpookTools(api, instance, bindings[:SPOOK_MAX_TOOLS], skipped)
-        if bindings
-        else None
+        "Home Assistant integration notice: "
+        f"{spook.skipped} Spook tool(s) were skipped because they are unsupported "
+        "or exceed the integration's limits. If the request needs them, say so "
+        "briefly, without technical details."
     )
 
 
@@ -200,9 +237,14 @@ async def async_call_spook_tool(
     arguments: dict[str, Any],
     call_id: str,
     caller_access: Callable[[], Awaitable[str]],
+    on_write: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Recheck the caller, the option and Spook's registration, then call the tool."""
     access = await caller_access()
+    if access == "disabled":
+        raise HomeAssistantError(SPOOK_DISABLED)
+    if access == "spook_unavailable":
+        raise HomeAssistantError(SPOOK_UNAVAILABLE)
     if access not in (SPOOK_FULL, SPOOK_LOOK_ONLY):
         raise HomeAssistantError(CALLER_NOT_ALLOWED)
     if not get_options().get(CONF_ENABLE_SPOOK_API):
@@ -211,21 +253,41 @@ async def async_call_spook_tool(
         raise HomeAssistantError(SPOOK_UNAVAILABLE)
     if binding not in spook.bindings or not spook_tool_allowed(binding.tool, access):
         raise HomeAssistantError(TOOL_NOT_ALLOWED)
-    result = await spook.instance.async_call_tool(
-        llm.ToolInput(
-            tool_name=binding.tool.name,
-            tool_args=arguments,
-            id=call_id,
-            external=True,
-        )
+    read_only = bool(
+        getattr(getattr(binding.tool, "annotations", None), "read_only", False)
     )
+    if on_write is not None and not read_only:
+        on_write()
+    try:
+        result = await spook.instance.async_call_tool(
+            llm.ToolInput(
+                tool_name=binding.tool.name,
+                tool_args=arguments,
+                id=call_id,
+                external=True,
+            )
+        )
+    except Exception as err:  # noqa: BLE001 - Spook errors can carry paths and details
+        _LOGGER.debug("Spook tool call failed: category=%s", type(err).__name__)
+        if isinstance(err, (vol.Invalid, probatio.Invalid)):
+            return {"error": "spook_invalid_arguments", "error_text": INVALID_ARGUMENTS}
+        # A write may have been applied before the call failed.
+        return {
+            "error": "spook_call_failed",
+            "error_text": CALL_FAILED + ("" if read_only else MAY_HAVE_COMPLETED),
+        }
     data = getattr(result, "data", result)
     if not isinstance(data, dict):
         data = {"result": data}
     # The top-level error key is the failure signal; a result field named
     # "error" on a success must not turn into one.
     if getattr(result, "error", False):
-        data = {"error": "spook_tool_error", "result": data}
+        # A failed write may have been partly or fully applied.
+        data = {
+            "error": "spook_tool_error",
+            **({} if read_only else {"error_text": WRITE_FAILED}),
+            "result": data,
+        }
     elif "error" in data:
         data = {"result": data}
     return _bounded(data, "spook_tool_error")

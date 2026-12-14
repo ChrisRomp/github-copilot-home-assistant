@@ -137,8 +137,20 @@ Spook's own settings still apply, such as look-only mode or tools you switched
 off. The integration checks the caller and the option again before each call.
 If Spook unloads or you turn the option off, new calls fail and chat and device
 control keep working. Spook has hundreds of tools, so Copilot searches for the
-ones it needs instead of loading them all. Results larger than 16 KB are cut
-short and marked as incomplete.
+ones it needs instead of loading them all. If some tools cannot be offered
+because they are unsupported or over the limits, Copilot is told how many were
+skipped. Results larger than 16 KB are cut short and marked as incomplete.
+Administrators also give Copilot the guidance Spook writes for its tools,
+including the instructions you set in Spook's AI agent settings. Satellites do
+not get it, because it covers tools they cannot use.
+
+A failed Spook action may already have taken effect, so Copilot is told to check
+before it repeats one. Details of Spook errors are not passed on or logged.
+
+Spook's `camera_look` tool asks a vision model to describe a camera. If an AI
+Task in this integration calls it and Spook uses this same entry as the vision
+provider, the nested request fails because the entry is already busy. Pick a
+different AI Task entry as Spook's vision provider.
 
 ## Remote MCP tools
 
@@ -339,8 +351,9 @@ response_variable: driveway
 Use your camera's actual entity ID. Image analysis works even when tool access
 is disabled; those settings control tools, not attachments you supply.
 Images can contain text that tries to direct the model. For analysis without
-tool access, turn off both device control and administrator tools and leave
-**MCP servers available to Copilot** empty on the entry used for the task.
+tool access, turn off device control, administrator tools, and **Allow Spook
+tools**, and leave **MCP servers available to Copilot** empty on the entry used
+for the task.
 
 Large or numerous images may be rejected to protect your Home Assistant device,
 even when the model itself accepts them. Start with a **720p or 1080p JPEG

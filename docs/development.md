@@ -499,6 +499,15 @@ calls the owning instance.
 - Tools keep Spook's names (`spook__<name>`, at most 35 characters today;
   `_SDK_NAME` accepts 57). A repeated name is skipped. Tools over
   `SPOOK_MAX_SCHEMA_BYTES` are skipped.
+- `async_spook_tools` converts at most `SPOOK_MAX_INSPECTED` tools and keeps
+  `SPOOK_MAX_TOOLS`. Everything else the caller may use is counted in `skipped`
+  and reported by `spook_request_notice` (a count only, even with no tools left).
+  Spook's `api_prompt` is kept only for administrators and read through the
+  `spook_api` section of the context tool, rechecked on each read.
+- Call errors are logged by category only. A write that fails or raises gets
+  `MAY_HAVE_COMPLETED`, and a write call sets the same timeout flag as MCP writes.
+  `disabled` and `spook_unavailable` statuses are reported as such, not as caller
+  denial.
 - Spook has more than 200 tools, so a set over `MCP_EAGER_TOOLS` or
   `MCP_EAGER_DEFINITION_BYTES` uses `defer="auto"` like MCP. Results are cut by
   the MCP bound (`MCP_MAX_RESULT_BYTES`) with the error name `spook_tool_error`.

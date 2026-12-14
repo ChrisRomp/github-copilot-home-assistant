@@ -382,8 +382,8 @@ def _bounded(data: dict[str, Any], error: str = "mcp_tool_error") -> dict[str, A
     envelope: dict[str, Any] = {"status": "incomplete", "reason": "result_too_large"}
     if "error" in data:
         envelope["error"] = error
-        if data.get("error_text") == WRITE_FAILED:
-            envelope["error_text"] = WRITE_FAILED
+        if str(data.get("error_text") or "").endswith(MAY_HAVE_COMPLETED):
+            envelope["error_text"] = data["error_text"]
             # The notice is already in the envelope; preview only the result.
             text = json.dumps(data.get("result"), ensure_ascii=False, default=str)
     limit = MCP_MAX_RESULT_BYTES

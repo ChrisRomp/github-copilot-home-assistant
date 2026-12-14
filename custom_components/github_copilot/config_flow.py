@@ -65,6 +65,7 @@ from .const import (
     NAME,
     OAUTH_CLIENT_ID,
     OAUTH_DEVICE_VERIFICATION_URL,
+    SPOOK_PLACEHOLDERS,
 )
 from .history import selected_satellite_entity_ids
 from .llm_api import home_assistant_api_supported, saved_llm_apis
@@ -225,6 +226,7 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
                     step_id="model",
                     data_schema=self._redisplay_schema(user_input),
                     errors=errors,
+                    description_placeholders=SPOOK_PLACEHOLDERS,
                 )
             self._credentials[CONF_MODEL_BILLING] = model_billing(
                 user_input[CONF_MODEL], self._models
@@ -269,6 +271,7 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="model",
             data_schema=self._form_schema({}),
+            description_placeholders=SPOOK_PLACEHOLDERS,
         )
 
     async def async_step_reauth(self, entry_data: dict[str, Any]) -> dict[str, Any]:
@@ -395,6 +398,7 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
                     step_id="init",
                     data_schema=self._redisplay_schema(options),
                     errors=errors,
+                    description_placeholders=SPOOK_PLACEHOLDERS,
                 )
             options.setdefault(
                 CONF_AI_TASK_MODEL,
@@ -499,7 +503,7 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
         return self.async_show_form(
             step_id="init",
             errors=errors,
-            description_placeholders=placeholders,
+            description_placeholders={**SPOOK_PLACEHOLDERS, **placeholders},
             data_schema=self._form_schema(
                 {
                     **self._entry.options,

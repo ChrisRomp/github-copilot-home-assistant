@@ -4960,6 +4960,197 @@ async def test_ai_tasks_without_a_user_never_get_spook_tools(
     await assert_clean(setup)
 
 
+@pytest.mark.parametrize("read_only", [True, False])
+@pytest.mark.parametrize("failure", ["raises", "invalid", "error_result"])
+async def test_spook_call_failures_are_sanitized_and_warn_for_writes(
+    setup, monkeypatch, caplog, read_only, failure
+):
+    import probatio
+
+    secret = "/config/custom_components/spook/secret.py"
+    api = spook_api([spook_tool("act", read_only=read_only)])
+    api.instance.async_call_tool.side_effect = {
+        "raises": setup.module.HomeAssistantError(f"boom at {secret}"),
+        "invalid": probatio.Invalid("bad value"),
+        "error_result": None,
+    }[failure]
+    if failure == "error_result":
+        api.instance.async_call_tool.side_effect = None
+        api.instance.async_call_tool.return_value = SimpleNamespace(
+            data={"detail": "try again"}, error=True
+        )
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+    caplog.set_level(logging.DEBUG)
+
+    _, results = await call_tools(setup, [("act", {})], lambda: turn(setup))
+
+    text = results["act"].text_result_for_llm
+    payload = json.loads(text.split("\n\n", 1)[1])
+    assert secret not in text
+    assert secret not in caplog.text
+    assert "bad value" not in text
+    assert (
+        payload["error"]
+        == {
+            "raises": "spook_call_failed",
+            "invalid": "spook_invalid_arguments",
+            "error_result": "spook_tool_error",
+        }[failure]
+    )
+    warns = "may already have completed" in payload.get("error_text", "")
+    assert warns is (not read_only and failure != "invalid")
+    await assert_clean(setup)
+
+
+async def test_an_oversized_failed_spook_write_keeps_its_warning(setup, monkeypatch):
+    api = spook_api(
+        [spook_tool("act", read_only=False)],
+        return_value=SimpleNamespace(data={"rows": ["x" * 1000] * 100}, error=True),
+    )
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+
+    _, results = await call_tools(setup, [("act", {})], lambda: turn(setup))
+
+    payload = json.loads(results["act"].text_result_for_llm.split("\n\n", 1)[1])
+    assert payload["reason"] == "result_too_large"
+    assert "may already have completed" in payload["error_text"]
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+async def test_conversation_timeout_during_spook_write_warns(
+    setup, monkeypatch, read_only
+):
+    monkeypatch.setattr(setup.module, "REQUEST_TIMEOUT_SECONDS", 0.05)
+
+    async def hang(tool_input):
+        await asyncio.Event().wait()
+
+    api = spook_api([spook_tool("act", read_only=read_only)], side_effect=hang)
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+
+    async def send(*args, **kwargs):
+        tool = next(
+            t
+            for t in setup.session.set_tools.await_args.args[0]
+            if t.name.endswith("_act")
+        )
+        return await tool.handler(
+            ToolInvocation(tool_name=tool.name, tool_call_id="act", arguments={})
+        )
+
+    setup.session.send_and_wait.side_effect = send
+    with pytest.raises(setup.error) as raised:
+        await turn(setup)
+
+    assert ("may already have completed" in str(raised.value)) is (not read_only)
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("unregister", "Spook is unavailable in Home Assistant."),
+        ("disable", "Spook tools are disabled for this agent."),
+    ],
+)
+async def test_spook_calls_report_why_they_stopped_mid_turn(
+    setup, monkeypatch, change, message
+):
+    api = spook_api([spook_tool("first"), spook_tool("second")])
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+
+    async def call_tool(tool_input):
+        if change == "unregister":
+            register_apis(setup, monkeypatch)
+        else:
+            setup.entry.options = {**setup.entry.options, "enable_spook_api": False}
+        return SimpleNamespace(data={"ok": True}, error=False)
+
+    api.instance.async_call_tool.side_effect = call_tool
+    _, results = await call_tools(
+        setup, [("first", {}), ("second", {})], lambda: turn(setup)
+    )
+
+    second = json.loads(results["second"].text_result_for_llm.split("\n\n", 1)[1])
+    assert second["error_text"] == message
+    assert api.instance.async_call_tool.await_count == 1
+
+
+async def test_skipped_spook_tools_are_reported_even_when_none_remain(
+    setup, monkeypatch
+):
+    broken = spook_tool("fine")
+    broken.name = "not a valid name"
+    enable_spook(setup, monkeypatch, spook_api([broken]))
+    set_caller(setup, is_admin=True)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert not spook_names(observed)
+    prompt = setup.session.send_and_wait.await_args.args[0]
+    assert "1 Spook tool(s) were skipped" in prompt
+    assert "not a valid name" not in prompt
+
+
+async def test_spook_tool_conversion_is_bounded(setup, monkeypatch):
+    monkeypatch.setattr(
+        sys.modules["custom_components.github_copilot.spook_tools"],
+        "SPOOK_MAX_INSPECTED",
+        3,
+    )
+    tools = [spook_tool(f"tool_{index}") for index in range(5)]
+    enable_spook(setup, monkeypatch, spook_api(tools))
+    set_caller(setup, is_admin=True)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert len(spook_names(observed)) == 3
+    assert (
+        "2 Spook tool(s) were skipped" in setup.session.send_and_wait.await_args.args[0]
+    )
+
+
+@pytest.mark.parametrize("caller", ["admin", "satellite"])
+async def test_only_administrators_can_read_spooks_instructions(
+    setup, monkeypatch, caller
+):
+    api = spook_api([spook_tool("look")])
+    api.instance.api_prompt = "House rule: never touch the garage."
+    enable_spook(setup, monkeypatch, api, mcp_satellites=["reg-kitchen"])
+    set_caller(setup, is_admin=True)
+    user = satellite_request() if caller == "satellite" else setup.user
+
+    _, results = await call_tools(
+        setup,
+        [("get_context", {"section": "spook_api"})],
+        lambda: setup.backend.async_handle_message("agent", user, setup.chat),
+    )
+
+    text = results["get_context"].text_result_for_llm
+    assert ("House rule" in text) is (caller == "admin")
+    await assert_clean(setup)
+
+
+async def test_ai_tasks_say_when_spook_itself_is_unavailable(setup, monkeypatch):
+    setup.entry.options["enable_spook_api"] = True
+    register_apis(setup, monkeypatch)
+    set_caller(setup, is_admin=True)
+
+    await setup.backend.async_generate_data("task", task_request(setup), ChatLog())
+
+    identity = setup.client.create_session.await_args.kwargs["system_message"][
+        "sections"
+    ]["identity"]["content"]
+    assert "Spook is not available in Home Assistant right now" in identity
+    assert "no signed-in Home Assistant administrator" not in identity
+    await assert_clean(setup)
+
+
 async def test_unavailable_mcp_server_adds_a_short_notice(setup, monkeypatch):
     notes = mcp_api(tools=[mcp_tool("read", read_only=True)])
     register_apis(setup, monkeypatch, notes)

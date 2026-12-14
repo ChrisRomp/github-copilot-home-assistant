@@ -53,8 +53,12 @@ MCP_EAGER_DEFINITION_BYTES = 32_000
 # Below the SDK's 20,480-byte large-output default, with room for the backend's
 # untrusted-data framing, so results stay inline without changing sessions.
 MCP_MAX_RESULT_BYTES = 16_000
+# Home Assistant rejects literal URLs in translations, so forms pass them in.
+SPOOK_PLACEHOLDERS = {"spook_docs_url": "https://spook.boo/ai-agents"}
 # Spook has hundreds of tools, a few with large schemas; the SDK defers them.
 SPOOK_MAX_TOOLS = 512
+SPOOK_MAX_INSPECTED = 1024
+SPOOK_MAX_PROMPT = 8_000
 SPOOK_MAX_SCHEMA_BYTES = 16_000
 MEMORY_MAX_FACTS = 50
 MEMORY_MAX_TEXT = 300
@@ -166,7 +170,9 @@ CAPABILITIES_SYSTEM_PROMPT = (
     "inspecting and managing Home Assistant, which only administrators can use. "
     "Selected Assist satellites without a signed-in user get only its read-only "
     "tools that are not about people. AI Tasks without a signed-in user never "
-    "get them. Spook decides what its tools can do.\n"
+    "get them. Spook decides what its tools can do. For the owner's Spook "
+    "instructions, administrators can read the 'spook_api' section of "
+    "github_copilot_get_context.\n"
     "When asked about a feature or blocked by a disabled feature, explain its "
     "status and, where applicable, direct someone with settings access to its "
     "named setting under Settings > Devices & services > GitHub Copilot > "
@@ -190,6 +196,10 @@ MCP_TASK_DENIED_PROMPT = (
 SPOOK_TASK_DENIED_PROMPT = (
     " Spook tools are not available to this task, because it has no signed-in "
     "Home Assistant administrator."
+)
+SPOOK_TASK_UNAVAILABLE_PROMPT = (
+    " Spook tools are not available to this task, because Spook is not "
+    "available in Home Assistant right now."
 )
 AI_TASK_SYSTEM_PROMPT = (
     "Complete the Home Assistant task using the supplied instructions and inputs. "
