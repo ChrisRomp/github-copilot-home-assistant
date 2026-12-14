@@ -5387,6 +5387,37 @@ async def test_only_administrators_can_read_spooks_instructions(
     await assert_clean(setup)
 
 
+@pytest.mark.parametrize("replacement", [False, True])
+async def test_context_does_not_expose_spook_instructions_after_api_changes(
+    setup, monkeypatch, replacement
+):
+    api = spook_api([spook_tool("look")])
+    api.instance.api_prompt = "Stale owner instructions."
+    enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+    replacement_api = spook_api([spook_tool("look")])
+    replacement_api.instance.api_prompt = "Replacement instructions."
+
+    async def change_registration(_tools):
+        apis = (replacement_api,) if replacement else ()
+        register_apis(setup, monkeypatch, *apis)
+
+    setup.session.set_tools.side_effect = change_registration
+    _, results = await call_tools(
+        setup,
+        [("get_context", {"section": "spook_api"})],
+        lambda: turn(setup),
+    )
+
+    text = results["get_context"].text_result_for_llm
+    assert results["get_context"].result_type == "failure"
+    assert "Spook instructions are unavailable" in text
+    assert "Stale owner instructions" not in text
+    assert "Replacement instructions" not in text
+    setup.session.send_and_wait.assert_awaited_once()
+    await assert_clean(setup)
+
+
 async def test_long_spook_instructions_are_cut_by_bytes_and_marked_incomplete(
     setup, monkeypatch
 ):
