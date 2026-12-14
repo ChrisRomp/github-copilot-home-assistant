@@ -5056,7 +5056,7 @@ async def test_spook_call_failures_are_sanitized_and_warn_for_writes(
         }[failure]
     )
     warns = "may already have completed" in payload.get("error_text", "")
-    assert warns is (not read_only and failure != "invalid")
+    assert warns is not read_only
     # Only raised exceptions are stripped. A tool's own error result is data
     # Spook meant for the model, so it is passed on.
     assert ("try again" in text) is (failure == "error_result")

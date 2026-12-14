@@ -304,7 +304,11 @@ async def async_call_spook_tool(
     except Exception as err:  # noqa: BLE001 - Spook errors can carry paths and details
         _LOGGER.debug("Spook tool call failed: category=%s", type(err).__name__)
         if isinstance(err, (vol.Invalid, probatio.Invalid)):
-            return {"error": "spook_invalid_arguments", "error_text": INVALID_ARGUMENTS}
+            return {
+                "error": "spook_invalid_arguments",
+                "error_text": INVALID_ARGUMENTS
+                + ("" if read_only else MAY_HAVE_COMPLETED),
+            }
         # A write may have been applied before the call failed.
         return {
             "error": "spook_call_failed",
