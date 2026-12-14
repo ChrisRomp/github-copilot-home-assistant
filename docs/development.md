@@ -517,7 +517,9 @@ calls the owning instance.
   real HA. Set `HA_COPILOT_SPOOK_SRC` to a checkout of `frenck/spook` to also
   check, for every real tool and caller, that what is offered equals what
   Spook's own `_async_refusal` accepts. The native tool-search contract also
-  runs with Spook names.
+  runs with Spook names. CI fetches the `SPOOK_COMMIT` in
+  `.github/workflows/validate.yml` and runs this check; change the commit to
+  test a newer Spook.
 
 ### Remote MCP tools
 

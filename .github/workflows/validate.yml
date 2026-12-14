@@ -41,6 +41,16 @@ jobs:
           ]
           assert sdk == manifest["requirements"], "SDK pins differ"
           PY
+      - name: Fetch Spook for its contract tests
+        env:
+          # Update this commit to check the integration against a newer Spook.
+          SPOOK_COMMIT: b4721892956c32dda4312dc496a79caa27288a0d
+        run: |
+          git init --quiet "$RUNNER_TEMP/spook"
+          git -C "$RUNNER_TEMP/spook" fetch --quiet --depth 1 \
+            https://github.com/frenck/spook.git "$SPOOK_COMMIT"
+          git -C "$RUNNER_TEMP/spook" checkout --quiet FETCH_HEAD
+          echo "HA_COPILOT_SPOOK_SRC=$RUNNER_TEMP/spook" >> "$GITHUB_ENV"
       - uses: ./.github/actions/ha-tests
         with:
           homeassistant: ${{ matrix.homeassistant }}
