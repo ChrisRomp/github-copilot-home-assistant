@@ -30,9 +30,11 @@ Other users can still chat and use enabled Assist tools, but administrator tools
 are unavailable to them. Automations and voice requests may not identify an
 administrator, so these tools may be unavailable there too.
 
-If HA is downgraded below 2026.12 after enabling it, the agent continues without
-administrator tools and reports the restriction; disable the option or upgrade HA
-to remove the warning.
+Versions below 2026.12 are not supported. HA 2026.11 still has the
+administrator API, so the option may keep working there. If HA is downgraded
+below 2026.11 after enabling it, the agent continues without administrator tools
+and reports the restriction; disable the option or upgrade HA to remove the
+warning.
 
 ## Voice satellite history
 

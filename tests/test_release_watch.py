@@ -629,10 +629,10 @@ def test_install_supported_mode_uses_dev_extra_and_component_requirements(
 ):
     pip_calls, run_calls, sleeps = _mock_install(monkeypatch)
 
-    watch.install("supported", "2026.11.0")
+    watch.install("supported", "2026.12.0")
 
     assert pip_calls == [
-        ("-e", f"{watch.REPO_ROOT}[dev]", "homeassistant==2026.11.0"),
+        ("-e", f"{watch.REPO_ROOT}[dev]", "homeassistant==2026.12.0"),
         ("ha-component==1",),
     ]
     assert any(
