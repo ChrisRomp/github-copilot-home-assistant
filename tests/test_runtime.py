@@ -111,6 +111,7 @@ def _runtime_for_models() -> CopilotRuntime:
     )
     runtime.hass = SimpleNamespace(data={}, verify_event_loop_thread=Mock())
     runtime.image_models = None
+    runtime.decision_models = None
     runtime.backend = None
     runtime._models = None
     runtime._models_fetched_at = 0.0
@@ -162,6 +163,54 @@ def test_image_model_is_disabled_for_unverified_runtime(monkeypatch):
     assert runtime.image_model() is None
 
 
+def test_decision_model_prefers_selected_then_default_then_first():
+    runtime = _runtime_for_models()
+    assert runtime.decision_model() is None
+    runtime.decision_models = []
+    assert runtime.decision_model() is None
+
+    first = SimpleNamespace(id="decision-a", is_default=False)
+    second = SimpleNamespace(id="decision-b", is_default=True)
+    runtime.decision_models = [first, second]
+    assert runtime.decision_model() is second
+    assert runtime.decision_model("decision-a") is first
+    assert runtime.decision_model("missing") is second
+
+    runtime.decision_models = [first]
+    assert runtime.decision_model() is first
+
+
+async def test_fallback_probe_recovers_decision_catalog_and_clears_stale_models(
+    sdk_runtime, monkeypatch
+):
+    runtime = sdk_runtime.runtime
+    await runtime.async_start()
+    runtime.credentials.async_get_access_token = AsyncMock(return_value="token")
+    runtime._async_list_models_rpc = AsyncMock(
+        side_effect=RuntimeError("Running client discovery failed")
+    )
+    decision = SimpleNamespace(id="decision-default", is_default=True)
+    runtime.decision_models = [SimpleNamespace(id="stale-decision", is_default=True)]
+    sdk_runtime.client.rpc = SimpleNamespace(
+        models=SimpleNamespace(
+            list=AsyncMock(
+                return_value=SimpleNamespace(
+                    models=[SimpleNamespace(id="model")],
+                    image_models=None,
+                    decision_models=[decision],
+                )
+            )
+        )
+    )
+    notified = Mock()
+    monkeypatch.setattr(sdk_runtime.module, "async_dispatcher_send", notified)
+    await runtime.async_list_models()
+    assert runtime.decision_models == [decision]
+    assert runtime.decision_model() is decision
+    notified.assert_called_once()
+    await runtime.async_stop()
+
+
 @pytest.mark.asyncio
 async def test_model_list_is_cached_until_forced() -> None:
     runtime = _runtime_for_models()
@@ -192,7 +241,7 @@ async def test_model_list_falls_back_to_temporary_client(monkeypatch) -> None:
 
     async def probe(token: str, *, flow_id: str, hass):
         assert token == "token"
-        return [SimpleNamespace(id="probed-model")], None
+        return [SimpleNamespace(id="probed-model")], None, None
 
     runtime._async_list_models_rpc = failing_rpc
     monkeypatch.setattr(runtime_module, "async_probe_model_catalog", probe)
