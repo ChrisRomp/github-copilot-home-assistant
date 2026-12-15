@@ -86,10 +86,13 @@ async def probe(
     sys.modules["homeassistant.exceptions"] = errors
 
     from aiohttp import web
-    from copilot import CopilotClient
+    from copilot import (
+        CopilotClient,
+        ModelCapabilitiesOverride,
+        ModelCapabilitiesOverrideSupports,
+    )
     from copilot.client import RuntimeConnection
-    from copilot.generated.rpc import PermissionDecisionReject, ToolsExecuteRequest
-    from copilot.session import ModelCapabilitiesOverride, ModelSupportsOverride
+    from copilot.rpc import PermissionDecisionReject, ToolsExecuteRequest
     from copilot.tools import Tool, ToolBinaryResult, ToolResult
 
     from custom_components.github_copilot.images import (
@@ -134,12 +137,14 @@ async def probe(
     await site.start()
     port = runner.addresses[0][1]
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(path=str(runtime)),
-        base_directory="/tmp/copilot-image-probe",
-        working_directory="/tmp",
-        use_logged_in_user=False,
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path=str(runtime),
+            base_directory="/tmp/copilot-image-probe",
+            working_directory="/tmp",
+        ),
+        github={"use_logged_in_user": False},
         mode="empty",
-        log_level="error",
+        observability={"log_level": "error"},
     )
     model = SimpleNamespace(
         capabilities=SimpleNamespace(
@@ -227,28 +232,38 @@ async def probe(
             prepared = memory()
             session = await client.create_session(
                 model="gpt-4.1",
-                provider={
-                    "type": "openai",
-                    "wire_api": "completions",
-                    "base_url": f"http://127.0.0.1:{port}/v1",
-                    "api_key": "local-fixture",
+                github={"capi": {"enabled": False}, "telemetry_enabled": False},
+                inference={
+                    "providers": [
+                        {
+                            "name": "local",
+                            "type": "openai",
+                            "wire_api": "completions",
+                            "base_url": f"http://127.0.0.1:{port}/v1",
+                            "api_key": "local-fixture",
+                        }
+                    ],
+                    "default_provider": "local",
+                    "capabilities": ModelCapabilitiesOverride(
+                        supports=ModelCapabilitiesOverrideSupports(vision=True)
+                    ),
                 },
-                model_capabilities=ModelCapabilitiesOverride(
-                    supports=ModelSupportsOverride(vision=True)
-                ),
-                on_permission_request=lambda *_: PermissionDecisionReject(
-                    feedback="Resource probe denies all permissions"
-                ),
-                available_tools=[],
-                image_generation={"enabled": False, "save_to_disk": False},
+                permissions={
+                    "on_request": lambda *_: PermissionDecisionReject(
+                        feedback="Resource probe denies all permissions"
+                    )
+                },
+                tools={
+                    "available_tools": [],
+                    "image_generation": {"enabled": False, "save_to_disk": False},
+                },
                 enable_config_discovery=False,
-                enable_file_hooks=False,
-                enable_host_git_operations=False,
-                enable_session_store=False,
-                enable_skills=False,
-                enable_session_telemetry=False,
-                skip_custom_instructions=True,
-                streaming=True,
+                hooks={"enable_repository_hooks": False},
+                git={"enable_host_git_operations": False},
+                state={"enable_cross_session_store": False},
+                skills={"enabled": False},
+                instructions={"skip_custom_instructions": True},
+                events={"streaming": True},
             )
             try:
                 await session.send_and_wait(
@@ -302,38 +317,42 @@ async def probe(
             encoded_output = base64.b64encode(raw_output).decode("ascii")
             before, start, cpu_start = memory(), time.monotonic(), cpu_seconds()
             session = await client.create_session(
-                on_permission_request=lambda *_: PermissionDecisionReject(
-                    feedback="No unrelated permissions in the output fixture"
-                ),
-                tools=[
-                    Tool(
-                        name="image_fixture",
-                        description="Return a synthetic PNG fixture",
-                        parameters={
-                            "type": "object",
-                            "properties": {},
-                            "additionalProperties": False,
-                        },
-                        handler=lambda _, data=encoded_output: ToolResult(
-                            text_result_for_llm="Image fixture",
-                            binary_results_for_llm=[
-                                ToolBinaryResult(
-                                    data=data,
-                                    mime_type="image/png",
-                                )
-                            ],
-                        ),
-                        skip_permission=True,
+                permissions={
+                    "on_request": lambda *_: PermissionDecisionReject(
+                        feedback="No unrelated permissions in the output fixture"
                     )
-                ],
-                available_tools=["custom:image_fixture"],
+                },
+                tools={
+                    "definitions": [
+                        Tool(
+                            name="image_fixture",
+                            description="Return a synthetic PNG fixture",
+                            parameters={
+                                "type": "object",
+                                "properties": {},
+                                "additionalProperties": False,
+                            },
+                            handler=lambda _, data=encoded_output: ToolResult(
+                                text_result_for_llm="Image fixture",
+                                binary_results_for_llm=[
+                                    ToolBinaryResult(
+                                        data=data,
+                                        mime_type="image/png",
+                                    )
+                                ],
+                            ),
+                            skip_permission=True,
+                        )
+                    ],
+                    "available_tools": ["custom:image_fixture"],
+                },
                 enable_config_discovery=False,
-                enable_file_hooks=False,
-                enable_host_git_operations=False,
-                enable_session_store=False,
-                enable_skills=False,
-                enable_session_telemetry=False,
-                skip_custom_instructions=True,
+                hooks={"enable_repository_hooks": False},
+                git={"enable_host_git_operations": False},
+                state={"enable_cross_session_store": False},
+                skills={"enabled": False},
+                github={"telemetry_enabled": False},
+                instructions={"skip_custom_instructions": True},
             )
             try:
                 result = await session.rpc.tools.execute(

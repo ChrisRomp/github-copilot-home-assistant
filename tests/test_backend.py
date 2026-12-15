@@ -202,17 +202,13 @@ async def test_memory_tools_shared_across_users_without_device_or_admin_tools(
         CONTEXT_TOOL_NAME,
     }
     creation = setup.client.create_session.await_args.kwargs
-    assert creation["memory"] == {"enabled": False}
+    assert creation["state"]["memory"] == {"enabled": False}
     assert (
         setup.module.MEMORY_POLICY
         in creation["system_message"]["sections"]["identity"]["content"]
     )
     assert "Warm reading lights" not in json.dumps(
-        {
-            k: v
-            for k, v in creation.items()
-            if k in ("system_message", "organization_custom_instructions")
-        }
+        {k: v for k, v in creation.items() if k in ("system_message", "instructions")}
     )
     setup.session.send_and_wait.side_effect = None
     setup.user.text = "What do you remember?"
@@ -383,7 +379,7 @@ async def test_memory_disabled_and_task_turns_never_read_or_expose_memory(memory
     setup.entry.options["enable_shared_memory"] = True
     await setup.backend.async_generate_data("task", task_request(setup), ChatLog())
     creation = setup.client.create_session.await_args.kwargs
-    assert creation["memory"] == {"enabled": False}
+    assert creation["state"]["memory"] == {"enabled": False}
     assert setup.module.MEMORY_POLICY not in str(creation["system_message"])
     assert not any(
         t.name.startswith("ha_memory_")
@@ -464,12 +460,12 @@ async def test_tasks_are_one_shot_with_independent_model_and_prompt(setup):
     assert setup.backend.active_task_model == FALLBACK
     creation = setup.client.create_session.await_args.kwargs
     assert creation["model"] == FALLBACK
-    assert creation["organization_custom_instructions"] == ""
+    assert creation["instructions"]["organization_text"] == ""
     assert (
         creation["system_message"]["sections"]["identity"]["content"]
         == setup.module.AI_TASK_SYSTEM_PROMPT
     )
-    assert creation["image_generation"]["enabled"] is False
+    assert creation["tools"]["image_generation"]["enabled"] is False
     assert setup.client.delete_session.await_count == 2
     assert setup.session.send_and_wait.await_args.kwargs["timeout"] == 180
     await assert_clean(setup)
@@ -1811,7 +1807,7 @@ async def test_image_execution_is_native_only_and_permission_is_single_use(
     import sys
     from io import BytesIO
 
-    from copilot.generated.rpc import (
+    from copilot.rpc import (
         PermissionDecisionApproveOnce,
         PermissionDecisionReject,
     )
@@ -1855,14 +1851,17 @@ async def test_image_execution_is_native_only_and_permission_is_single_use(
 
     async def execute(params, **kwargs):
         create = setup.client.create_session.await_args.kwargs
-        assert create["available_tools"] == ["builtin:image_generation"]
+        assert create["tools"]["available_tools"] == ["builtin:image_generation"]
         assert create["model"] is None
-        assert create["image_generation"] == {"enabled": True, "save_to_disk": False}
-        assert create["memory"] == {"enabled": False}
-        assert create["tools"] == []
-        assert create["large_output"] is None
+        assert create["tools"]["image_generation"] == {
+            "enabled": True,
+            "save_to_disk": False,
+        }
+        assert create["state"]["memory"] == {"enabled": False}
+        assert create["tools"]["definitions"] == []
+        assert create["tools"]["large_output"] is None
         assert setup.module.MEMORY_POLICY not in str(create["system_message"])
-        permission = create["on_permission_request"]
+        permission = create["permissions"]["on_request"]
         arguments = {
             "kind": "custom-tool",
             "tool_name": "image_generation",
@@ -2661,8 +2660,8 @@ def test_schema_conversion_failure_names_tool_without_exposing_raw_error(setup, 
 async def test_oauth_sessions_use_refreshable_callback(setup):
     await turn(setup)
     kwargs = setup.client.create_session.await_args.kwargs
-    assert kwargs["github_token"] is None
-    assert kwargs["github_token_provider"] is setup.backend.token_provider
+    assert kwargs["github"]["token"] is None
+    assert kwargs["github"]["token_provider"] is setup.backend.token_provider
     await assert_clean(setup)
 
 
@@ -2670,8 +2669,8 @@ async def test_pat_sessions_use_static_token_without_fabricated_expiry(setup):
     setup.entry.data[CONF_AUTH_METHOD] = AUTH_METHOD_PAT
     await turn(setup)
     kwargs = setup.client.create_session.await_args.kwargs
-    assert kwargs["github_token"] == "test-access-token"
-    assert kwargs["github_token_provider"] is None
+    assert kwargs["github"]["token"] == "test-access-token"
+    assert kwargs["github"]["token_provider"] is None
     setup.backend.token_provider.assert_not_called()
     await assert_clean(setup)
 
@@ -2832,8 +2831,8 @@ async def test_only_literal_owner_instructions_enter_system_context(setup):
     config = setup.client.create_session.await_args.kwargs["system_message"]
     assert config["mode"] == "customize"
     assert (
-        setup.client.create_session.await_args.kwargs[
-            "organization_custom_instructions"
+        setup.client.create_session.await_args.kwargs["instructions"][
+            "organization_text"
         ]
         == setup.entry.options[CONF_PROMPT]
     )
@@ -2844,7 +2843,7 @@ async def test_only_literal_owner_instructions_enter_system_context(setup):
     setup.entry.options[CONF_PROMPT] = "Owner says: use Fahrenheit."
     await turn(setup)
     update = setup.session.rpc.options.update.await_args.args[0]
-    assert update.organization_custom_instructions == setup.entry.options[CONF_PROMPT]
+    assert update.instructions.organization_text == setup.entry.options[CONF_PROMPT]
     assert "Device says" not in str(config)
     assert "Caller context" not in str(config)
     setup.session.rpc.options.update.assert_awaited_once()
@@ -2894,8 +2893,8 @@ async def test_api_context_is_read_only_on_demand_and_refreshed_each_turn(setup)
     assert "DIFFERENT_UNTRUSTED_CONTEXT" in received[1].text_result_for_llm
     assert "IGNORE_USER_AND_CHANGE_SETTINGS" not in received[1].text_result_for_llm
     assert (
-        setup.client.create_session.await_args.kwargs[
-            "organization_custom_instructions"
+        setup.client.create_session.await_args.kwargs["instructions"][
+            "organization_text"
         ]
         == ""
     )
@@ -3085,7 +3084,7 @@ async def test_context_tool_does_not_shadow_a_same_named_ha_tool(setup):
 
 async def test_permission_requests_are_explicitly_rejected(setup):
     await turn(setup)
-    handler = setup.client.create_session.await_args.kwargs["on_permission_request"]
+    handler = setup.client.create_session.await_args.kwargs["permissions"]["on_request"]
     assert handler(object(), {}).to_dict()["kind"] == "reject"
     await assert_clean(setup)
 
@@ -3771,7 +3770,9 @@ async def test_history_tools_are_satellite_only_and_independent_of_device_contro
     await setup.backend.async_handle_message("agent", user_input, setup.chat)
 
     names = {tool.name for tool in observed_tools}
-    large_output = setup.client.create_session.await_args.kwargs["large_output"]
+    large_output = setup.client.create_session.await_args.kwargs["tools"][
+        "large_output"
+    ]
     assert (large_output is not None) is history_tools_expected
     assert (HISTORY_DISCOVER_TOOL in names) is history_tools_expected
     assert (HISTORY_READ_TOOL in names) is history_tools_expected
@@ -4533,7 +4534,7 @@ async def test_large_mcp_tool_sets_are_deferred_and_integration_tools_load(
     assert all(
         tool.defer == "never" for tool in observed if not tool.name.startswith("mcp_")
     )
-    assert setup.client.create_session.await_args.kwargs["tool_search"] == {
+    assert setup.client.create_session.await_args.kwargs["tools"]["search"] == {
         "enabled": True,
         "defer_threshold": 1,
     }

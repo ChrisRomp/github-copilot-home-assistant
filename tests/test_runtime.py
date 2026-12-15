@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 from copilot._jsonrpc import JsonRpcError
 from copilot.client import GitHubTokenProviderArgs
-from copilot.generated.rpc import GitHubTokenAcquireReason
+from copilot.rpc import GitHubTokenAcquireReason
 from homeassistant.core import HomeAssistant
 
 from custom_components.github_copilot.auth import OAuthError, ReauthenticationRequired
@@ -335,7 +335,10 @@ async def test_runtime_disables_native_expiry_so_backend_owns_session_lifetime(
     sdk_runtime,
 ):
     await sdk_runtime.runtime.async_start()
-    assert sdk_runtime.factory.call_args.kwargs["session_idle_timeout_seconds"] == 0
+    assert (
+        sdk_runtime.factory.call_args.kwargs["runtime"].session_idle_timeout_seconds
+        == 0
+    )
     assert sdk_runtime.runtime.is_started
     await sdk_runtime.runtime.async_stop()
 

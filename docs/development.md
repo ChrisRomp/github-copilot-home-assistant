@@ -616,7 +616,7 @@ tools; caller access is rechecked on every call instead.
   `tool_search={"enabled": True, "defer_threshold": 1}`. Integration tools use
   `defer="never"`. When the MCP tools for a request exceed `MCP_EAGER_TOOLS` or
   `MCP_EAGER_DEFINITION_BYTES`, every MCP tool uses `defer="auto"`. Otherwise
-  they use `"never"`. The pinned runtime (1.0.109) adds `tool_search_tool`
+  they use `"never"`. The pinned runtime (1.0.127) adds `tool_search_tool`
   only while a tool is deferred, even under the `custom:*` filter. It returns
   matching definitions on search and adds a user-role reminder that lists the
   deferred SDK tool names (not descriptions). Deferral works with per-turn
@@ -733,16 +733,16 @@ Add `--asset-representations` to retain an additional asset payload and repeat i
 by reference alongside the native output, exercising representation-independent
 admission while accounting for other held assets.
 
-With runtime 1.0.109 (SDK 1.0.31), PNG/JPEG/static GIF/WebP inputs reached the
+With runtime 1.0.127 (SDK 2.0.14), PNG/JPEG/static GIF/WebP inputs reached the
 fake model; oversized inputs were rejected before inference. The latest profile, including
 generated-PNG pixel decoding and duplicate asset representations, peaked below
-441 MiB for successful input cases and below 458 MiB for the large valid output.
-A deliberately oversized output was rejected with a peak below 470 MiB,
+322 MiB for successful input cases and below 351 MiB for the large valid output.
+A deliberately oversized output was rejected with a peak below 403 MiB,
 without OOM or process death. These numbers include Python, the native runtime,
 and test infrastructure, not a running HA server. Re-profile after changing the
 SDK, input/output bounds, or image processing.
 
-Native generation was reverified on runtime 1.0.109, including explicit session
+Native generation was reverified on runtime 1.0.127, including explicit session
 credentials with logged-in-user fallback disabled. The implementation uses
 `session.tools.execute` with only `builtin:image_generation` offered, rather than
 asking a chat model to choose a tool. Permission approval is single-use and bound

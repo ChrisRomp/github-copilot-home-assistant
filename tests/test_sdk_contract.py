@@ -32,7 +32,7 @@ async def native_memory_hass(tmp_path):
 async def test_native_shared_memory_roles_refresh_mutations_and_context_reset(
     native_memory_hass, ha_boundary, tmp_path, monkeypatch
 ):
-    from copilot.generated.rpc import (
+    from copilot.rpc import (
         HistoryClearContextRequest,
         HistoryRewindMode,
         HistoryRewindOutcome,
@@ -43,7 +43,7 @@ async def test_native_shared_memory_roles_refresh_mutations_and_context_reset(
 
     from custom_components.github_copilot.memory import MemoryManager
 
-    assert CLI_VERSION == "1.0.109", "Reverify memory transport on SDK upgrades"
+    assert CLI_VERSION == "1.0.127", "Reverify memory transport on SDK upgrades"
     path = (
         get_cache_dir(CLI_VERSION)
         / "prebuilds"
@@ -121,38 +121,54 @@ async def test_native_shared_memory_roles_refresh_mutations_and_context_reset(
     await web.TCPSite(runner, "127.0.0.1", 0).start()
     port = runner.addresses[0][1]
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(path=str(path)),
-        use_logged_in_user=False,
-        base_directory=str(tmp_path / "runtime"),
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path=str(path),
+            base_directory=str(tmp_path / "runtime"),
+        ),
+        github={"use_logged_in_user": False},
         mode="empty",
-        log_level="error",
+        observability={"log_level": "error"},
     )
     module = ha_boundary.load("backend")
     creations = []
     capacity_probe = False
 
     async def create_session(**kwargs):
-        assert kwargs["memory"] == {"enabled": False}
-        kwargs.pop("github_token")
-        kwargs.pop("github_token_provider")
-        kwargs["provider"] = {
-            "type": "openai",
-            "wire_api": "completions",
-            "base_url": f"http://127.0.0.1:{port}/v1",
-            "api_key": "local-test-not-a-credential",
+        assert kwargs["state"]["memory"] == {"enabled": False}
+        kwargs["github"] = {
+            **kwargs.get("github", {}),
+            "token": None,
+            "token_provider": None,
+            "capi": {"enabled": False},
+        }
+        inference = {
+            "providers": [
+                {
+                    "name": "local",
+                    "type": "openai",
+                    "wire_api": "completions",
+                    "base_url": f"http://127.0.0.1:{port}/v1",
+                    "api_key": "local-test-not-a-credential",
+                }
+            ],
+            "default_provider": "local",
         }
         if capacity_probe:
-            from copilot.session import ModelCapabilitiesOverride, ModelLimitsOverride
+            from copilot import (
+                ModelCapabilitiesOverride,
+                ModelCapabilitiesOverrideLimits,
+            )
 
             # The fake provider has no catalog. Give the payload-size probe
             # explicit headroom; compaction is exercised with defaults above.
-            kwargs["model_capabilities"] = ModelCapabilitiesOverride(
-                limits=ModelLimitsOverride(
+            inference["capabilities"] = ModelCapabilitiesOverride(
+                limits=ModelCapabilitiesOverrideLimits(
                     max_prompt_tokens=200_000,
                     max_context_window_tokens=200_000,
                     max_output_tokens=1000,
                 )
             )
+        kwargs["inference"] = inference
         creations.append(kwargs)
         return await client.create_session(**kwargs)
 
@@ -367,11 +383,11 @@ async def test_native_shared_memory_roles_refresh_mutations_and_context_reset(
             assert "UPDATED_SHARED_FACT" not in str(payload.get("tools"))
         for creation in creations:
             assert "MEMORY_ATTACK" not in str(
-                creation["organization_custom_instructions"]
+                creation["instructions"]["organization_text"]
             )
         assert all(
             t.name.startswith("ha_memory_") or t.name == CONTEXT_TOOL_NAME
-            for t in creations[0]["tools"]
+            for t in creations[0]["tools"]["definitions"]
         )
         assert (await manager.async_snapshot())["count"] == 0
         for index in range(50):
@@ -451,12 +467,14 @@ async def test_native_cleanup_protects_local_and_remote_owners_and_recovers_cras
     base = tmp_path / ".storage" / "github_copilot" / "entry"
     clients = [
         CopilotClient(
-            connection=RuntimeConnection.for_stdio(path=str(path)),
-            base_directory=str(base),
-            use_logged_in_user=False,
+            runtime=RuntimeConnection.for_spawned_stdio(
+                path=str(path),
+                base_directory=str(base),
+                session_idle_timeout_seconds=0,
+            ),
+            github={"use_logged_in_user": False},
             mode="empty",
-            log_level="error",
-            session_idle_timeout_seconds=0,
+            observability={"log_level": "error"},
         )
         for _ in range(2)
     ]
@@ -466,19 +484,26 @@ async def test_native_cleanup_protects_local_and_remote_owners_and_recovers_cras
         await owner.start()
         options = {
             "model": "gpt-4.1",
-            "available_tools": ToolSet().add_custom("*"),
-            "provider": {
-                "type": "openai",
-                "wire_api": "completions",
-                "base_url": "http://127.0.0.1:9/v1",
-                "api_key": "local-test-not-a-credential",
+            "tools": {"available_tools": ToolSet().add_custom("*")},
+            "github": {"capi": {"enabled": False}},
+            "inference": {
+                "providers": [
+                    {
+                        "name": "local",
+                        "type": "openai",
+                        "wire_api": "completions",
+                        "base_url": "http://127.0.0.1:9/v1",
+                        "api_key": "local-test-not-a-credential",
+                    }
+                ],
+                "default_provider": "local",
             },
-            "enable_session_store": False,
+            "state": {"enable_cross_session_store": False},
             "enable_config_discovery": False,
-            "enable_skills": False,
-            "enable_file_hooks": False,
-            "enable_host_git_operations": False,
-            "skip_custom_instructions": True,
+            "skills": {"enabled": False},
+            "hooks": {"enable_repository_hooks": False},
+            "git": {"enable_host_git_operations": False},
+            "instructions": {"skip_custom_instructions": True},
         }
         active = await owner.create_session(**options)
         abandoned = await owner.create_session(**options)
@@ -506,8 +531,13 @@ async def test_native_cleanup_protects_local_and_remote_owners_and_recovers_cras
         assert not abandoned_path.exists(), "Inactive incomplete sessions are cleaned"
         assert other_session.is_dir()
         assert sentinel.read_text() == "PRESERVE_OUTSIDE_ENTRY"
-        assert "failed=1" in caplog.text
-        assert active.session_id not in caplog.text
+        cleanup_logs = "\n".join(
+            record.getMessage()
+            for record in caplog.records
+            if record.name.startswith("custom_components.github_copilot")
+        )
+        assert "failed=1" in cleanup_logs
+        assert active.session_id not in cleanup_logs
 
         local_id = str(uuid4())
         local = await cleaner.create_session(session_id=local_id, **options)
@@ -531,7 +561,12 @@ async def test_native_cleanup_protects_local_and_remote_owners_and_recovers_cras
         assert not local_path.exists()
         await maintenance.async_run("periodic", protected.__contains__)
         assert sentinel.is_file()
-        assert local_id not in caplog.text
+        cleanup_logs = "\n".join(
+            record.getMessage()
+            for record in caplog.records
+            if record.name.startswith("custom_components.github_copilot")
+        )
+        assert local_id not in cleanup_logs
     finally:
         for client in clients:
             await asyncio.wait_for(client.force_stop(), 10)
@@ -617,22 +652,34 @@ async def test_native_device_context_is_tool_data_not_system_instructions(
     await site.start()
     port = runner.addresses[0][1]
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(path=str(path)),
-        use_logged_in_user=False,
-        base_directory=str(tmp_path / "runtime"),
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path=str(path),
+            base_directory=str(tmp_path / "runtime"),
+        ),
+        github={"use_logged_in_user": False},
         mode="empty",
-        log_level="error",
+        observability={"log_level": "error"},
     )
     module = ha_boundary.load("backend")
 
     async def create_session(**kwargs):
-        kwargs.pop("github_token")
-        kwargs.pop("github_token_provider")
-        kwargs["provider"] = {
-            "type": "openai",
-            "wire_api": "completions",
-            "base_url": f"http://127.0.0.1:{port}/v1",
-            "api_key": "local-test-not-a-credential",
+        kwargs["github"] = {
+            **kwargs.get("github", {}),
+            "token": None,
+            "token_provider": None,
+            "capi": {"enabled": False},
+        }
+        kwargs["inference"] = {
+            "providers": [
+                {
+                    "name": "local",
+                    "type": "openai",
+                    "wire_api": "completions",
+                    "base_url": f"http://127.0.0.1:{port}/v1",
+                    "api_key": "local-test-not-a-credential",
+                }
+            ],
+            "default_provider": "local",
         }
         return await client.create_session(**kwargs)
 
@@ -822,11 +869,13 @@ async def test_native_structured_tasks_use_disposable_sessions(
     await site.start()
     port = runner.addresses[0][1]
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(path=str(path)),
-        use_logged_in_user=False,
-        base_directory=str(tmp_path / "runtime"),
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path=str(path),
+            base_directory=str(tmp_path / "runtime"),
+        ),
+        github={"use_logged_in_user": False},
         mode="empty",
-        log_level="error",
+        observability={"log_level": "error"},
     )
     module = ha_boundary.load("backend")
     monkeypatch.setattr(module.llm, "selector_serializer", None, raising=False)
@@ -834,13 +883,23 @@ async def test_native_structured_tasks_use_disposable_sessions(
     disposal_entered, finish_disposal = asyncio.Event(), asyncio.Event()
 
     async def create_session(**kwargs):
-        kwargs.pop("github_token")
-        kwargs.pop("github_token_provider")
-        kwargs["provider"] = {
-            "type": "openai",
-            "wire_api": "completions",
-            "base_url": f"http://127.0.0.1:{port}/v1",
-            "api_key": "local-test",
+        kwargs["github"] = {
+            **kwargs.get("github", {}),
+            "token": None,
+            "token_provider": None,
+            "capi": {"enabled": False},
+        }
+        kwargs["inference"] = {
+            "providers": [
+                {
+                    "name": "local",
+                    "type": "openai",
+                    "wire_api": "completions",
+                    "base_url": f"http://127.0.0.1:{port}/v1",
+                    "api_key": "local-test",
+                }
+            ],
+            "default_provider": "local",
         }
         session = await client.create_session(**kwargs)
         sessions.append(session)
@@ -1032,11 +1091,13 @@ async def test_native_large_mcp_tool_sets_load_through_tool_search(
     await site.start()
     port = runner.addresses[0][1]
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(path=str(path)),
-        use_logged_in_user=False,
-        base_directory=str(tmp_path / "runtime"),
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path=str(path),
+            base_directory=str(tmp_path / "runtime"),
+        ),
+        github={"use_logged_in_user": False},
         mode="empty",
-        log_level="error",
+        observability={"log_level": "error"},
     )
     module = ha_boundary.load("backend")
 
@@ -1081,13 +1142,23 @@ async def test_native_large_mcp_tool_sets_load_through_tool_search(
     monkeypatch.setattr(module.llm, "async_get_apis", lambda hass: [api], raising=False)
 
     async def create_session(**kwargs):
-        kwargs.pop("github_token")
-        kwargs.pop("github_token_provider")
-        kwargs["provider"] = {
-            "type": "openai",
-            "wire_api": "completions",
-            "base_url": f"http://127.0.0.1:{port}/v1",
-            "api_key": "local-test-not-a-credential",
+        kwargs["github"] = {
+            **kwargs.get("github", {}),
+            "token": None,
+            "token_provider": None,
+            "capi": {"enabled": False},
+        }
+        kwargs["inference"] = {
+            "providers": [
+                {
+                    "name": "local",
+                    "type": "openai",
+                    "wire_api": "completions",
+                    "base_url": f"http://127.0.0.1:{port}/v1",
+                    "api_key": "local-test-not-a-credential",
+                }
+            ],
+            "default_provider": "local",
         }
         return await client.create_session(**kwargs)
 
@@ -1264,11 +1335,13 @@ async def test_native_mcp_denial_and_notice_use_their_own_channels(
     await site.start()
     port = runner.addresses[0][1]
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(path=str(path)),
-        use_logged_in_user=False,
-        base_directory=str(tmp_path / "runtime"),
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path=str(path),
+            base_directory=str(tmp_path / "runtime"),
+        ),
+        github={"use_logged_in_user": False},
         mode="empty",
-        log_level="error",
+        observability={"log_level": "error"},
     )
     module = ha_boundary.load("backend")
     mcp_module = __import__(
@@ -1309,13 +1382,23 @@ async def test_native_mcp_denial_and_notice_use_their_own_channels(
     )
 
     async def create_session(**kwargs):
-        kwargs.pop("github_token")
-        kwargs.pop("github_token_provider")
-        kwargs["provider"] = {
-            "type": "openai",
-            "wire_api": "completions",
-            "base_url": f"http://127.0.0.1:{port}/v1",
-            "api_key": "local-test-not-a-credential",
+        kwargs["github"] = {
+            **kwargs.get("github", {}),
+            "token": None,
+            "token_provider": None,
+            "capi": {"enabled": False},
+        }
+        kwargs["inference"] = {
+            "providers": [
+                {
+                    "name": "local",
+                    "type": "openai",
+                    "wire_api": "completions",
+                    "base_url": f"http://127.0.0.1:{port}/v1",
+                    "api_key": "local-test-not-a-credential",
+                }
+            ],
+            "default_provider": "local",
         }
         return await client.create_session(**kwargs)
 

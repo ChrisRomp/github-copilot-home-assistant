@@ -30,7 +30,7 @@ HA_COPILOT_NATIVE_TESTS=1 pytest tests/test_sdk_contract.py  # cached SDK runtim
   them along with the dev dependencies, as CI does. A green run without the
   flag can hide skipped contracts.
 - CI also runs hassfest, HACS validation, and a check that `version` and the
-  `github-copilot-sdk==` pin match between `pyproject.toml` and `manifest.json`.
+  `microsoft-copilot-sdk==` pin match between `pyproject.toml` and `manifest.json`.
 - `.github/workflows/ha-release-watch.yml` tests new HA stable releases and
   monthly betas from PyPI and tracks failures in `ha-compat` issues. For those
   issues, `install --mode watch <ha-version>` installs a version outside the
