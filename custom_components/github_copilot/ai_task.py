@@ -26,6 +26,7 @@ from .const import (
     MODELS_UPDATED_SIGNAL,
     NAME,
 )
+from .decisions import async_evaluate_decision
 from .images import verified_image_runtime
 from .mcp_tools import selected_mcp_servers
 from .runtime import CopilotRuntime
@@ -49,8 +50,13 @@ _request_context: ContextVar[_CapturedContext | None] = ContextVar(
 async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
-    """Set up one AI Task entity alongside the conversation entity."""
-    async_add_entities([GitHubCopilotAITaskEntity(entry)])
+    """Set up AI Task entities alongside the conversation entity."""
+    async_add_entities(
+        [
+            GitHubCopilotAITaskEntity(entry),
+            GitHubCopilotDecisionTaskEntity(entry),
+        ]
+    )
 
 
 class GitHubCopilotAITaskEntity(ai_task.AITaskEntity):
@@ -207,3 +213,44 @@ class GitHubCopilotAITaskEntity(ai_task.AITaskEntity):
             height=image.height,
             model=image.model,
         )
+
+
+class GitHubCopilotDecisionTaskEntity(ai_task.AITaskEntity):
+    """Evaluate structured decision questions using Copilot decision models."""
+
+    _attr_has_entity_name = True
+    _attr_name = f"{NAME} Decisions"
+    _attr_supported_features = ai_task.AITaskEntityFeature(0)
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self.entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_ai_task_decisions"
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass,
+                f"{MODELS_UPDATED_SIGNAL}_{self.entry.entry_id}",
+                self._refresh_features,
+            )
+        )
+        self._refresh_features()
+
+    @callback
+    def _refresh_features(self) -> None:
+        runtime: CopilotRuntime = self.hass.data[DOMAIN][self.entry.entry_id]
+        self._attr_supported_features = (
+            ai_task.AITaskEntityFeature.EVALUATE
+            if runtime.decision_model() is not None
+            else ai_task.AITaskEntityFeature(0)
+        )
+        self.async_write_ha_state()
+
+    async def _async_evaluate(
+        self, task: ai_task.EvaluationTask
+    ) -> ai_task.EvaluationTaskResult:
+        runtime: CopilotRuntime = self.hass.data[DOMAIN][self.entry.entry_id]
+        if runtime.client is None or not runtime.is_started:
+            raise HomeAssistantError("GitHub Copilot is not ready.")
+        return await async_evaluate_decision(runtime, task)

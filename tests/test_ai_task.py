@@ -36,7 +36,9 @@ async def ai_setup(tmp_path, monkeypatch):
         )
     )
     hass.data[DATA_PREFERENCES] = SimpleNamespace(
-        gen_data_entity_id=None, gen_image_entity_id=None
+        gen_data_entity_id=None,
+        gen_image_entity_id=None,
+        evaluate_entity_id=None,
     )
     backend = SimpleNamespace(async_generate_data=AsyncMock(return_value="Task result"))
     entry = SimpleNamespace(
@@ -385,3 +387,179 @@ async def test_real_image_helper_publishes_bytes_through_ha_media(
         media.async_upload_media.await_args.args[1].file.read()
         == b"validated-image-bytes"
     )
+
+
+async def test_ai_task_setup_registers_data_and_decision_entities(ai_setup):
+    from custom_components.github_copilot.ai_task import (
+        GitHubCopilotAITaskEntity,
+        GitHubCopilotDecisionTaskEntity,
+        async_setup_entry,
+    )
+
+    added = []
+    await async_setup_entry(ai_setup.hass, ai_setup.entry, added.extend)
+    assert len(added) == 2
+    assert isinstance(added[0], GitHubCopilotAITaskEntity)
+    assert isinstance(added[1], GitHubCopilotDecisionTaskEntity)
+    assert added[0].unique_id == "test_ai_task"
+    assert added[1].unique_id == "test_ai_task_decisions"
+
+
+async def test_decision_entity_feature_gating_tracks_models_updated_signal(ai_setup):
+    from homeassistant.helpers.dispatcher import async_dispatcher_send
+
+    from custom_components.github_copilot.ai_task import GitHubCopilotDecisionTaskEntity
+    from custom_components.github_copilot.const import DOMAIN, MODELS_UPDATED_SIGNAL
+
+    feature = ai_setup.ai_task.AITaskEntityFeature
+    runtime = ai_setup.hass.data[DOMAIN]["test"]
+    runtime.decision_model = Mock(return_value=None)
+
+    decision_entity = GitHubCopilotDecisionTaskEntity(ai_setup.entry)
+    decision_entity.hass = ai_setup.hass
+    decision_entity.entity_id = "ai_task.github_copilot_decisions"
+    decision_entity.platform = SimpleNamespace(domain=DOMAIN)
+    decision_entity.async_write_ha_state = Mock()
+    await decision_entity.async_added_to_hass()
+    assert decision_entity.supported_features == feature(0)
+
+    runtime.decision_model.return_value = SimpleNamespace(id="decision-v1")
+    async_dispatcher_send(ai_setup.hass, f"{MODELS_UPDATED_SIGNAL}_test")
+    await ai_setup.hass.async_block_till_done()
+    assert decision_entity.supported_features == feature.EVALUATE
+    assert not (decision_entity.supported_features & feature.SUPPORT_ATTACHMENTS)
+    assert not (decision_entity.supported_features & feature.GENERATE_DATA)
+    assert not (decision_entity.supported_features & feature.GENERATE_IMAGE)
+
+    runtime.decision_model.return_value = None
+    async_dispatcher_send(ai_setup.hass, f"{MODELS_UPDATED_SIGNAL}_test")
+    await ai_setup.hass.async_block_till_done()
+    assert decision_entity.supported_features == feature(0)
+
+
+async def test_real_evaluate_helper_runs_decisions_and_rejects_attachments(ai_setup):
+    from copilot.rpc import (
+        DecisionAnswer,
+        DecisionAnswerKind,
+        DecisionModelInfo,
+        DecisionModelLimits,
+        DecisionProbability,
+        DecisionsAskResult,
+    )
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.github_copilot.ai_task import GitHubCopilotDecisionTaskEntity
+    from custom_components.github_copilot.const import DOMAIN
+
+    model = DecisionModelInfo(
+        id="decision-v1",
+        name="Decision v1",
+        is_default=True,
+        supports_refusals=True,
+        limits=DecisionModelLimits(
+            max_json_depth=8,
+            max_levels=10,
+            max_options=16,
+            max_questions=32,
+            max_request_bytes=65536,
+            min_levels=2,
+            min_options=2,
+        ),
+    )
+    ask_mock = AsyncMock(
+        return_value=DecisionsAskResult(
+            answers=[
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.BOOLEAN, name="home", probability=0.9
+                ),
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.CHOICE,
+                    name="mode",
+                    value="eco",
+                    probabilities=[
+                        DecisionProbability(value="eco", probability=0.8),
+                        DecisionProbability(value="comfort", probability=0.2),
+                    ],
+                ),
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.SCORE,
+                    name="urgency",
+                    score=0.3,
+                    probabilities=[
+                        DecisionProbability(label="0", probability=0.7),
+                        DecisionProbability(label="1", probability=0.3),
+                    ],
+                ),
+            ],
+            latency_ms=25,
+            model="decision-v1",
+        )
+    )
+    runtime = SimpleNamespace(
+        hass=ai_setup.hass,
+        entry=ai_setup.entry,
+        is_started=True,
+        decision_models=[model],
+        decision_model=Mock(return_value=model),
+        credentials=SimpleNamespace(
+            async_get_access_token=AsyncMock(return_value="token")
+        ),
+        backend=SimpleNamespace(
+            report_quota_exceeded=Mock(), _clear_quota_issue=Mock()
+        ),
+        client=SimpleNamespace(
+            rpc=SimpleNamespace(decisions=SimpleNamespace(ask=ask_mock))
+        ),
+    )
+    ai_setup.hass.data[DOMAIN]["test"] = runtime
+
+    decision_entity = GitHubCopilotDecisionTaskEntity(ai_setup.entry)
+    decision_entity.hass = ai_setup.hass
+    decision_entity.entity_id = "ai_task.github_copilot_decisions"
+    decision_entity.platform = SimpleNamespace(domain=DOMAIN)
+    decision_entity.async_write_ha_state = Mock()
+    decision_entity._refresh_features()
+    ai_setup.hass.data[ai_setup.ai_task.DOMAIN] = SimpleNamespace(
+        get_entity=Mock(return_value=decision_entity)
+    )
+
+    result = await ai_setup.ai_task.async_evaluate(
+        ai_setup.hass,
+        entity_id=decision_entity.entity_id,
+        task_name="route",
+        state={"motion": True},
+        questions={
+            "home": {"type": "noul", "instructions": "Is someone home?"},
+            "mode": {
+                "type": "choice",
+                "instructions": "Pick mode",
+                "criteria": {"eco": "Save energy", "comfort": "Prioritize comfort"},
+            },
+            "urgency": {
+                "type": "score",
+                "instructions": "Rate urgency",
+                "criteria": ["Low", "High"],
+            },
+        },
+    )
+    assert result.answers["home"] == ai_setup.ai_task.NoulAnswer(noul=0.9)
+    assert result.answers["mode"] == ai_setup.ai_task.ChoiceAnswer(
+        choice="eco", probabilities={"eco": 0.8, "comfort": 0.2}
+    )
+    assert result.answers["urgency"] == ai_setup.ai_task.ScoreAnswer(
+        score=0.3, probabilities=[0.7, 0.3]
+    )
+    assert decision_entity.state is not None
+
+    with pytest.raises(
+        HomeAssistantError,
+        match="does not support attachments|attachments_not_supported",
+    ):
+        await ai_setup.ai_task.async_evaluate(
+            ai_setup.hass,
+            entity_id=decision_entity.entity_id,
+            task_name="with-image",
+            state="check",
+            questions={"home": {"type": "noul", "instructions": "Anyone there?"}},
+            attachments=[{"media_content_id": "media-source://camera/camera.test"}],
+        )
