@@ -784,8 +784,9 @@ them separate lets the Decisions entity advertise only
 `decisions.py` translates Home Assistant `EvaluationTask` inputs (`noul`,
 `choice`, and `score` questions plus text/JSON `state`) to SDK
 `DecisionsAskRequest` calls on `client.rpc.decisions.ask`, enforces model
-limits, clamps the request timeout to `[250, 30000]` ms (with a 5-second RPC
-grace window), deterministically aliases non-conforming `choice` criteria keys
+limits, enforces a local deadline clamped to `[250, 30000]` ms across model
+discovery, credential refresh, and the RPC, deterministically aliases
+non-conforming `choice` criteria keys
 and reverses them on `ChoiceAnswer`, defensively rejects attachments, and maps
 refusals and `DecisionErrorData` failures to sanitized `HomeAssistantError`
 messages while triggering reauth or quota repairs consistently with

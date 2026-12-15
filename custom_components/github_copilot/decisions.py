@@ -109,27 +109,53 @@ def _build_context(state: Any) -> DecisionContext:
     )
 
 
-def _json_depth(value: Any) -> int:
-    """Return the maximum nesting depth of a JSON dict/list structure iteratively."""
-    max_depth = 0
-    stack: list[tuple[Any, int]] = [(value, 0)]
+def _validate_json_depth(value: Any, max_depth: int) -> None:
+    """Validate that a JSON dict/list structure is acyclic and within max_depth."""
+    if not isinstance(value, (dict, list)):
+        return
+    active: set[int] = set()
+    max_height: dict[int, int] = {}
+    frame_height: dict[int, int] = {}
+    # Stack entries: (container, depth, parent_id, is_exit)
+    stack: list[tuple[Any, int, int | None, bool]] = [(value, 1, None, False)]
     while stack:
-        current, depth = stack.pop()
-        if isinstance(current, dict):
-            next_depth = depth + 1
-            if next_depth > max_depth:
-                max_depth = next_depth
-            for child in current.values():
-                if isinstance(child, (dict, list)):
-                    stack.append((child, next_depth))
-        elif isinstance(current, list):
-            next_depth = depth + 1
-            if next_depth > max_depth:
-                max_depth = next_depth
-            for child in current:
-                if isinstance(child, (dict, list)):
-                    stack.append((child, next_depth))
-    return max_depth
+        current, depth, parent_id, is_exit = stack.pop()
+        node_id = id(current)
+        if is_exit:
+            height = frame_height.pop(node_id)
+            active.remove(node_id)
+            max_height[node_id] = height
+            if parent_id is not None:
+                frame_height[parent_id] = max(frame_height[parent_id], 1 + height)
+            continue
+
+        if depth > max_depth:
+            raise HomeAssistantError(
+                f"Decision context exceeds the model JSON nesting limit of {max_depth}."
+            )
+        if node_id in active:
+            raise HomeAssistantError("Decision state contains a circular reference.")
+        cached_height = max_height.get(node_id)
+        if cached_height is not None:
+            if depth + cached_height - 1 > max_depth:
+                raise HomeAssistantError(
+                    "Decision context exceeds the model JSON nesting limit of "
+                    f"{max_depth}."
+                )
+            if parent_id is not None:
+                frame_height[parent_id] = max(
+                    frame_height[parent_id], 1 + cached_height
+                )
+            continue
+
+        active.add(node_id)
+        frame_height[node_id] = 1
+        stack.append((current, depth, parent_id, True))
+        children = current.values() if isinstance(current, dict) else current
+        next_depth = depth + 1
+        for child in children:
+            if isinstance(child, (dict, list)):
+                stack.append((child, next_depth, node_id, False))
 
 
 def _clamp_timeout_ms(timeout_ms: int) -> int:
@@ -215,15 +241,8 @@ def build_decision_request(
     max_request_bytes = _limit_value(limits, "max_request_bytes")
 
     context = _build_context(task.state)
-    if (
-        context.kind == DecisionContextKind.JSON
-        and max_json_depth is not None
-        and _json_depth(context.value) > max_json_depth
-    ):
-        raise HomeAssistantError(
-            f"Decision context exceeds the model JSON nesting limit of "
-            f"{max_json_depth}."
-        )
+    if context.kind == DecisionContextKind.JSON and max_json_depth is not None:
+        _validate_json_depth(context.value, max_json_depth)
 
     sdk_questions: list[DecisionQuestion] = []
     choice_key_maps: dict[str, dict[str, str]] = {}

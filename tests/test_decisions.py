@@ -524,6 +524,33 @@ def test_build_decision_request_enforces_depth_and_byte_limits():
             large_task, model=tight_model, access_token="tok", timeout_ms=5000
         )
 
+    # Cyclic dict terminates immediately without hanging the event loop.
+    cyclic: dict[str, object] = {}
+    cyclic["self"] = cyclic
+    cyclic_task = ai_task.EvaluationTask(
+        name="Cyclic",
+        state=cyclic,
+        questions={"q": {"type": "noul", "instructions": "Cyclic?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="circular reference|JSON nesting"):
+        build_decision_request(
+            cyclic_task, model=_decision_model(), access_token="tok", timeout_ms=5000
+        )
+
+    # Deep shared-container DAG terminates in linear time instead of exponential visits.
+    dag: dict[str, object] = {"leaf": 1}
+    for _ in range(30):
+        dag = {"left": dag, "right": dag}
+    dag_task = ai_task.EvaluationTask(
+        name="DAG",
+        state=dag,
+        questions={"q": {"type": "noul", "instructions": "DAG?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="JSON nesting limit"):
+        build_decision_request(
+            dag_task, model=_decision_model(), access_token="tok", timeout_ms=5000
+        )
+
 
 def test_parse_decision_result_accepts_label_shaped_choice_probabilities():
     task = ai_task.EvaluationTask(
@@ -612,6 +639,63 @@ def test_parse_decision_result_sanitizes_unknown_qid_and_validates_numbers():
         )
         with pytest.raises(HomeAssistantError, match="invalid probability"):
             parse_decision_result(task, bad_res, {})
+
+    # Non-finite / boolean / out-of-range score rejected.
+    for bad_score in (
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        True,
+        False,
+        -0.01,
+        1.01,
+        2.0,
+    ):
+        bad_score_res = DecisionsAskResult(
+            answers=[
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.BOOLEAN, name="flag", probability=0.5
+                ),
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.SCORE,
+                    name="lvl",
+                    score=bad_score,
+                    probabilities=[
+                        DecisionProbability(label="0", probability=0.5),
+                        DecisionProbability(label="1", probability=0.5),
+                    ],
+                ),
+            ],
+            latency_ms=5,
+            model="decision-v1",
+        )
+        with pytest.raises(HomeAssistantError, match="invalid score"):
+            parse_decision_result(task, bad_score_res, {})
+
+    # Both score boundaries (0.0 and levels - 1) are accepted.
+    for boundary_score in (0.0, 1.0):
+        boundary_res = DecisionsAskResult(
+            answers=[
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.BOOLEAN, name="flag", probability=0.5
+                ),
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.SCORE,
+                    name="lvl",
+                    score=boundary_score,
+                    probabilities=[
+                        DecisionProbability(label="0", probability=0.5),
+                        DecisionProbability(label="1", probability=0.5),
+                    ],
+                ),
+            ],
+            latency_ms=5,
+            model="decision-v1",
+        )
+        parsed = parse_decision_result(task, boundary_res, {})
+        assert parsed.answers["lvl"] == ai_task.ScoreAnswer(
+            score=boundary_score, probabilities=[0.5, 0.5]
+        )
 
     # Unicode digit score label rejected cleanly (not uncaught ValueError).
     unicode_label = DecisionsAskResult(
@@ -717,3 +801,152 @@ async def test_async_evaluate_decision_lazy_discovery_force_refresh_and_errors(
     with pytest.raises(HomeAssistantError, match="evaluation failed") as exc:
         await async_evaluate_decision(runtime, task)
     assert exc.value.__cause__ is None
+
+
+def test_sdk_decision_rpc_types_and_model_list_contract():
+    """Verify copilot.rpc decision types, ModelList parsing, and wire decoding."""
+    from copilot.rpc import (
+        DecisionContext,
+        DecisionContextKind,
+        DecisionErrorData,
+        DecisionLevel,
+        DecisionOption,
+        DecisionQuestion,
+        DecisionQuestionKind,
+        DecisionsAskRequest,
+        ModelList,
+        ServerDecisionsApi,
+    )
+
+    assert callable(getattr(ServerDecisionsApi, "ask", None))
+
+    catalog = ModelList.from_dict(
+        {
+            "models": [],
+            "decisionModels": [
+                {
+                    "id": "decision-v1",
+                    "name": "Decision v1",
+                    "isDefault": True,
+                    "supportsRefusals": True,
+                    "limits": {
+                        "maxJsonDepth": 10,
+                        "maxLevels": 10,
+                        "maxOptions": 16,
+                        "maxQuestions": 32,
+                        "maxRequestBytes": 65536,
+                        "minLevels": 2,
+                        "minOptions": 2,
+                    },
+                }
+            ],
+        }
+    )
+    assert catalog.decision_models is not None
+    assert len(catalog.decision_models) == 1
+    dm = catalog.decision_models[0]
+    assert isinstance(dm, DecisionModelInfo)
+    assert dm.id == "decision-v1"
+    assert dm.is_default is True
+    assert dm.supports_refusals is True
+    assert isinstance(dm.limits, DecisionModelLimits)
+    assert dm.limits.max_questions == 32
+
+    req = DecisionsAskRequest(
+        context=DecisionContext(kind=DecisionContextKind.JSON, value={"temp": 72}),
+        questions=[
+            DecisionQuestion(
+                kind=DecisionQuestionKind.BOOLEAN,
+                name="comfortable",
+                instructions="Is it comfortable?",
+            ),
+            DecisionQuestion(
+                kind=DecisionQuestionKind.CHOICE,
+                name="action",
+                instructions="What to do?",
+                options=[
+                    DecisionOption(value="cool", description="Cool"),
+                    DecisionOption(value="hold", description="Hold"),
+                ],
+            ),
+            DecisionQuestion(
+                kind=DecisionQuestionKind.SCORE,
+                name="urgency",
+                instructions="How urgent?",
+                levels=[
+                    DecisionLevel(label="0", description="Low"),
+                    DecisionLevel(label="1", description="High"),
+                ],
+            ),
+        ],
+        model="decision-v1",
+        timeout_ms=10000,
+    )
+    serialized = req.to_dict()
+    assert serialized["model"] == "decision-v1"
+    assert serialized["timeoutMs"] == 10000
+    assert len(serialized["questions"]) == 3
+
+    parsed = DecisionsAskResult.from_dict(
+        {
+            "model": "decision-v1",
+            "latencyMs": 42,
+            "answers": [
+                {"kind": "boolean", "name": "comfortable", "probability": 0.9},
+                {
+                    "kind": "choice",
+                    "name": "action",
+                    "value": "hold",
+                    "probabilities": [
+                        {"value": "cool", "probability": 0.1},
+                        {"value": "hold", "probability": 0.9},
+                    ],
+                },
+                {
+                    "kind": "score",
+                    "name": "urgency",
+                    "score": 0.2,
+                    "probabilities": [
+                        {"label": "0", "probability": 0.8},
+                        {"label": "1", "probability": 0.2},
+                    ],
+                },
+            ],
+        }
+    )
+    assert isinstance(parsed.answers[0], DecisionAnswer)
+    assert parsed.answers[0].kind == DecisionAnswerKind.BOOLEAN
+    assert parsed.answers[1].probabilities is not None
+    assert isinstance(parsed.answers[1].probabilities[0], DecisionProbability)
+
+    ha_task = ai_task.EvaluationTask(
+        name="Climate check",
+        state={"temp": 72},
+        questions={
+            "comfortable": {"type": "noul", "instructions": "Comfortable?"},
+            "action": {
+                "type": "choice",
+                "instructions": "What to do?",
+                "criteria": {"cool": "Cool", "hold": "Hold"},
+            },
+            "urgency": {
+                "type": "score",
+                "instructions": "How urgent?",
+                "criteria": ["Low", "High"],
+            },
+        },
+    )
+    _, choice_key_maps = build_decision_request(
+        ha_task, model=None, access_token="test-token", timeout_ms=10000
+    )
+    evaluated = parse_decision_result(ha_task, parsed, choice_key_maps)
+    assert evaluated.answers["comfortable"] == ai_task.NoulAnswer(noul=0.9)
+    assert evaluated.answers["action"] == ai_task.ChoiceAnswer(
+        choice="hold", probabilities={"cool": 0.1, "hold": 0.9}
+    )
+    assert evaluated.answers["urgency"] == ai_task.ScoreAnswer(
+        score=0.2, probabilities=[0.8, 0.2]
+    )
+
+    err = DecisionErrorData.from_dict({"kind": "rateLimited", "retryAfterMs": 500})
+    assert err.kind == DecisionErrorKind.RATE_LIMITED
