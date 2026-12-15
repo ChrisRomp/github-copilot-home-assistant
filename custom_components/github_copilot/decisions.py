@@ -123,29 +123,39 @@ def _primitive_json_bytes(value: Any) -> int:
     raise HomeAssistantError("Decision state could not be serialized to JSON.")
 
 
+def _add_preflight_bytes(total: int, text: str, limit: int) -> int:
+    """Add UTF-8 byte length to a pre-serialization budget and enforce limit."""
+    total += len(text.encode("utf-8"))
+    if total > limit:
+        raise HomeAssistantError(_DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE])
+    return total
+
+
 def _validate_state_structure(
     value: Any,
     *,
     max_depth: int | None,
     max_bytes: int,
-) -> None:
+) -> int:
     """Validate that state is acyclic and bounded in depth and expanded size.
 
     Runs before synchronous JSON serialization so shared-container DAGs cannot
     expand exponentially and freeze the event loop or exhaust memory.
     """
     if isinstance(value, str):
-        if len(value.encode("utf-8")) > max_bytes:
+        size = len(value.encode("utf-8"))
+        if size > max_bytes:
             raise HomeAssistantError(
                 _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
             )
-        return
+        return size
     if not isinstance(value, (dict, list, tuple)):
-        if _primitive_json_bytes(value) > max_bytes:
+        size = _primitive_json_bytes(value)
+        if size > max_bytes:
             raise HomeAssistantError(
                 _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
             )
-        return
+        return size
 
     active: set[int] = set()
     max_height: dict[int, int] = {}
@@ -240,6 +250,8 @@ def _validate_state_structure(
                             _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
                         )
 
+    return memo_bytes[id(value)]
+
 
 def _clamp_timeout_ms(timeout_ms: int) -> int:
     """Clamp request timeout to the SDK's [250, 30000] ms range."""
@@ -328,14 +340,13 @@ def build_decision_request(
         and bool(task.state)
         and all(isinstance(item, dict) for item in task.state)
     )
-    _validate_state_structure(
+    preflight_max_bytes = (
+        max_request_bytes if max_request_bytes is not None else _DEFAULT_MAX_STATE_BYTES
+    )
+    estimated_bytes = _validate_state_structure(
         task.state,
         max_depth=max_json_depth if is_json_context else None,
-        max_bytes=(
-            max_request_bytes
-            if max_request_bytes is not None
-            else _DEFAULT_MAX_STATE_BYTES
-        ),
+        max_bytes=preflight_max_bytes,
     )
     context = _build_context(task.state)
 
@@ -345,6 +356,12 @@ def build_decision_request(
     for qid, question in task.questions.items():
         qtype = question["type"]
         instructions = question["instructions"]
+        estimated_bytes = _add_preflight_bytes(
+            estimated_bytes, qid, preflight_max_bytes
+        )
+        estimated_bytes = _add_preflight_bytes(
+            estimated_bytes, instructions, preflight_max_bytes
+        )
         if qtype == "noul":
             sdk_questions.append(
                 DecisionQuestion(
@@ -389,6 +406,12 @@ def build_decision_request(
                         if description
                         else original_key
                     )
+                estimated_bytes = _add_preflight_bytes(
+                    estimated_bytes, wire_value, preflight_max_bytes
+                )
+                estimated_bytes = _add_preflight_bytes(
+                    estimated_bytes, wire_description, preflight_max_bytes
+                )
                 alias_to_original[wire_value] = original_key
                 options.append(
                     DecisionOption(value=wire_value, description=wire_description)
@@ -415,10 +438,16 @@ def build_decision_request(
                     f"Score question '{qid}' has {count} levels, exceeding the "
                     f"model limit of {max_levels}."
                 )
-            levels = [
-                DecisionLevel(label=str(index), description=desc)
-                for index, desc in enumerate(criteria_list)
-            ]
+            levels = []
+            for index, desc in enumerate(criteria_list):
+                label = str(index)
+                estimated_bytes = _add_preflight_bytes(
+                    estimated_bytes, label, preflight_max_bytes
+                )
+                estimated_bytes = _add_preflight_bytes(
+                    estimated_bytes, desc, preflight_max_bytes
+                )
+                levels.append(DecisionLevel(label=label, description=desc))
             sdk_questions.append(
                 DecisionQuestion(
                     kind=DecisionQuestionKind.SCORE,
@@ -671,7 +700,9 @@ async def async_evaluate_decision(
                 timeout_ms=timeout_ms,
             )
 
-            remaining_seconds = max(0.05, deadline - loop.time())
+            remaining_seconds = deadline - loop.time()
+            if remaining_seconds <= 0:
+                raise TimeoutError
             try:
                 result = await runtime.client.rpc.decisions.ask(
                     request,

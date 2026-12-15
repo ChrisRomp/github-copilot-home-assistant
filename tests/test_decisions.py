@@ -1173,3 +1173,92 @@ async def test_oauth_refresh_and_persistence_shielded_from_decision_timeout(
     assert len(updated_entries) == 1
     assert entry.data[CONF_ACCESS_TOKEN] == "rotated-access-token"
     assert entry.data[CONF_REFRESH_TOKEN] == "rotated-refresh-token"
+
+
+def test_build_request_rejects_oversized_question_text_before_serialization(
+    monkeypatch,
+):
+    from copilot.rpc import DecisionsAskRequest
+
+    model = _decision_model()
+    model.limits.max_request_bytes = 128
+    monkeypatch.setattr(
+        DecisionsAskRequest,
+        "to_dict",
+        Mock(side_effect=AssertionError("to_dict should not run for oversized text")),
+    )
+
+    large_instructions_task = ai_task.EvaluationTask(
+        name="Huge instructions",
+        state="ok",
+        questions={"q1": {"type": "noul", "instructions": "x" * 200}},
+    )
+    with pytest.raises(HomeAssistantError, match="too large"):
+        build_decision_request(
+            large_instructions_task,
+            model=model,
+            access_token="tok",
+            timeout_ms=1000,
+        )
+
+    large_option_task = ai_task.EvaluationTask(
+        name="Huge option",
+        state="ok",
+        questions={
+            "q1": {
+                "type": "choice",
+                "instructions": "Pick",
+                "criteria": {"a": "y" * 200, "b": "short"},
+            }
+        },
+    )
+    with pytest.raises(HomeAssistantError, match="too large"):
+        build_decision_request(
+            large_option_task,
+            model=model,
+            access_token="tok",
+            timeout_ms=1000,
+        )
+
+
+async def test_evaluate_decision_rejects_exhausted_deadline_before_dispatch(
+    monkeypatch,
+):
+    import time
+
+    from custom_components.github_copilot import decisions as decisions_mod
+
+    model = _decision_model()
+    ask = AsyncMock()
+    runtime = SimpleNamespace(
+        hass=SimpleNamespace(),
+        entry=SimpleNamespace(options={"ai_task_timeout": 1}),
+        is_started=True,
+        decision_models=[model],
+        decision_model=Mock(return_value=model),
+        async_list_models=AsyncMock(return_value=[]),
+        credentials=SimpleNamespace(
+            async_get_access_token=AsyncMock(return_value="tok")
+        ),
+        backend=None,
+        client=SimpleNamespace(rpc=SimpleNamespace(decisions=SimpleNamespace(ask=ask))),
+    )
+    task = ai_task.EvaluationTask(
+        name="Expired before dispatch",
+        state="ok",
+        questions={"ok": {"type": "noul", "instructions": "OK?"}},
+    )
+
+    real_build = decisions_mod.build_decision_request
+
+    def slow_build(*args, **kwargs):
+        time.sleep(0.05)
+        return real_build(*args, **kwargs)
+
+    monkeypatch.setattr(decisions_mod, "_clamp_timeout_ms", lambda _ms: 20)
+    monkeypatch.setattr(decisions_mod, "build_decision_request", slow_build)
+
+    with pytest.raises(HomeAssistantError, match="timed out"):
+        await async_evaluate_decision(runtime, task)
+
+    ask.assert_not_awaited()

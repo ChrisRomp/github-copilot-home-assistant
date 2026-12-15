@@ -315,14 +315,18 @@ class GitHubCopilotDecisionTaskEntity(ai_task.AITaskEntity):
 
     async def _async_probe_catalog(self, runtime: CopilotRuntime) -> None:
         from .api_errors import is_authentication_error, is_quota_error
-        from .auth import ReauthenticationRequired
+        from .auth import ReauthenticationRequired, async_start_reauth_flow
 
         try:
             await runtime.async_list_models(force_refresh=True)
         except ReauthenticationRequired:
             self._cancel_discovery_retry()
+            await async_start_reauth_flow(runtime.hass, runtime.entry)
         except Exception as err:  # noqa: BLE001 - best-effort recovery probe
-            if is_quota_error(err) or is_authentication_error(err):
+            if is_authentication_error(err):
+                self._cancel_discovery_retry()
+                await async_start_reauth_flow(runtime.hass, runtime.entry)
+            elif is_quota_error(err):
                 self._cancel_discovery_retry()
 
     @callback

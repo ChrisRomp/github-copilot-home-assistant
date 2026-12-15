@@ -772,3 +772,55 @@ async def test_decision_entity_bounded_recovery_after_startup_failure(
         ai_setup.ai_task.AITaskEntityFeature.EVALUATE
     )
     unsubs[0].assert_called_once()
+
+
+async def test_decision_entity_recovery_starts_reauth_on_auth_failure(
+    ai_setup, monkeypatch
+):
+    from custom_components.github_copilot import ai_task as ai_task_mod
+    from custom_components.github_copilot import auth as auth_mod
+    from custom_components.github_copilot.ai_task import GitHubCopilotDecisionTaskEntity
+    from custom_components.github_copilot.auth import ReauthenticationRequired
+    from custom_components.github_copilot.const import DOMAIN
+
+    callbacks = []
+    unsubs = []
+
+    def fake_track_interval(hass, callback_fn, interval):
+        callbacks.append(callback_fn)
+        unsub = Mock()
+        unsubs.append(unsub)
+        return unsub
+
+    reauth = AsyncMock()
+    monkeypatch.setattr(ai_task_mod, "async_track_time_interval", fake_track_interval)
+    monkeypatch.setattr(auth_mod, "async_start_reauth_flow", reauth)
+
+    for err in (ReauthenticationRequired("expired"), RuntimeError("401 Unauthorized")):
+        callbacks.clear()
+        unsubs.clear()
+        reauth.reset_mock()
+
+        runtime = SimpleNamespace(
+            hass=ai_setup.hass,
+            entry=ai_setup.entry,
+            is_started=True,
+            decision_models=None,
+            decision_model=lambda preferred_id=None: None,
+            backend=SimpleNamespace(_closed=False),
+            async_list_models=AsyncMock(side_effect=err),
+        )
+        ai_setup.hass.data[DOMAIN]["test"] = runtime
+
+        decision_entity = GitHubCopilotDecisionTaskEntity(ai_setup.entry)
+        decision_entity.hass = ai_setup.hass
+        decision_entity.entity_id = "ai_task.github_copilot_decisions"
+        decision_entity.platform = SimpleNamespace(domain=DOMAIN)
+        decision_entity.async_write_ha_state = Mock()
+
+        decision_entity._refresh_features()
+        assert len(callbacks) == 1
+
+        await callbacks[0](None)
+        unsubs[0].assert_called_once()
+        reauth.assert_awaited_once_with(ai_setup.hass, ai_setup.entry)
