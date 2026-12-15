@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -18,15 +19,25 @@ from copilot.rpc import (
     DecisionQuestionKind,
     DecisionsAskResult,
 )
-from homeassistant.components import ai_task
-from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.github_copilot.auth import OAuthError, ReauthenticationRequired
-from custom_components.github_copilot.decisions import (
-    async_evaluate_decision,
-    build_decision_request,
-    parse_decision_result,
+pytestmark = pytest.mark.skipif(
+    os.environ.get("HA_COPILOT_HA_TESTS") != "1",
+    reason="Requires the pinned Home Assistant component requirements",
 )
+
+if os.environ.get("HA_COPILOT_HA_TESTS") == "1":
+    from homeassistant.components import ai_task
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.github_copilot.auth import (
+        OAuthError,
+        ReauthenticationRequired,
+    )
+    from custom_components.github_copilot.decisions import (
+        async_evaluate_decision,
+        build_decision_request,
+        parse_decision_result,
+    )
 
 
 def _decision_model(
@@ -795,6 +806,7 @@ async def test_async_evaluate_decision_lazy_discovery_force_refresh_and_errors(
 
     # 4. RPC error suppresses raw cause.
     runtime.decision_models = [_decision_model()]
+    runtime.async_list_models = AsyncMock(return_value=[])
     runtime.client.rpc.decisions.ask = AsyncMock(
         side_effect=RuntimeError("upstream secret payload")
     )
@@ -950,3 +962,214 @@ def test_sdk_decision_rpc_types_and_model_list_contract():
 
     err = DecisionErrorData.from_dict({"kind": "rateLimited", "retryAfterMs": 500})
     assert err.kind == DecisionErrorKind.RATE_LIMITED
+
+
+def test_shared_container_dag_rejected_before_serialization(monkeypatch):
+    """A shared-container DAG must fail before json.dumps or to_dict runs."""
+    import custom_components.github_copilot.decisions as decisions_mod
+
+    # Build a small depth-5 DAG that expands to 4^5 = 1024 copies of a 200-byte payload
+    # (~200 KB), well over max_request_bytes=65536, while having only 6 unique objects.
+    leaf = {"payload": "x" * 200}
+    node: object = leaf
+    for _ in range(5):
+        node = [node, node, node, node]
+
+    json_task = ai_task.EvaluationTask(
+        name="JSON DAG bomb",
+        state={"root": node},
+        questions={"ok": {"type": "noul", "instructions": "OK?"}},
+    )
+    text_dag_task = ai_task.EvaluationTask(
+        name="Text DAG bomb",
+        state=[node, "marker"],
+        questions={"ok": {"type": "noul", "instructions": "OK?"}},
+    )
+
+    dumps_called = False
+
+    def fail_if_called(*args, **kwargs):
+        nonlocal dumps_called
+        dumps_called = True
+        raise AssertionError("json.dumps should not be called for an oversized DAG")
+
+    monkeypatch.setattr(decisions_mod.json, "dumps", fail_if_called)
+
+    for task in (json_task, text_dag_task):
+        with pytest.raises(HomeAssistantError, match="too large"):
+            build_decision_request(
+                task,
+                model=_decision_model(),
+                access_token="tok",
+                timeout_ms=5000,
+            )
+    assert not dumps_called
+
+
+def test_aliased_choice_options_preserve_original_labels_in_description():
+    task = ai_task.EvaluationTask(
+        name="Doors",
+        state="Front Door opened",
+        questions={
+            "door": {
+                "type": "choice",
+                "instructions": "Which door?",
+                "criteria": {
+                    "Front Door": "Entry sensor",
+                    "Back Door": "Entry sensor",
+                    "Side Gate": "",
+                },
+            }
+        },
+    )
+    req, key_maps = build_decision_request(
+        task, model=_decision_model(), access_token="tok", timeout_ms=5000
+    )
+    options = req.questions[0].options
+    assert options is not None
+    assert [(o.value, o.description) for o in options] == [
+        ("opt_0", "Front Door: Entry sensor"),
+        ("opt_1", "Back Door: Entry sensor"),
+        ("opt_2", "Side Gate"),
+    ]
+    assert key_maps["door"] == {
+        "opt_0": "Front Door",
+        "opt_1": "Back Door",
+        "opt_2": "Side Gate",
+    }
+
+
+async def test_async_evaluate_decision_honors_catalog_cache_expiry():
+    model = _decision_model()
+    ask = AsyncMock(
+        return_value=DecisionsAskResult(
+            answers=[
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.BOOLEAN, name="ok", probability=0.75
+                )
+            ],
+            latency_ms=10,
+            model="decision-v1",
+        )
+    )
+    list_models = AsyncMock(return_value=[])
+    runtime = SimpleNamespace(
+        hass=SimpleNamespace(),
+        entry=SimpleNamespace(options={"ai_task_timeout": 10}),
+        is_started=True,
+        decision_models=[model],
+        decision_model=Mock(return_value=model),
+        async_list_models=list_models,
+        credentials=SimpleNamespace(
+            async_get_access_token=AsyncMock(return_value="tok")
+        ),
+        backend=None,
+        client=SimpleNamespace(rpc=SimpleNamespace(decisions=SimpleNamespace(ask=ask))),
+    )
+    task = ai_task.EvaluationTask(
+        name="Cache check",
+        state="ok",
+        questions={"ok": {"type": "noul", "instructions": "OK?"}},
+    )
+    await async_evaluate_decision(runtime, task)
+    list_models.assert_awaited_once_with(force_refresh=False)
+
+
+async def test_oauth_refresh_and_persistence_shielded_from_decision_timeout(
+    monkeypatch,
+):
+    import asyncio
+    import time
+
+    from custom_components.github_copilot import auth as auth_mod
+    from custom_components.github_copilot.auth import CredentialStore
+    from custom_components.github_copilot.const import (
+        AUTH_METHOD_OAUTH,
+        CONF_ACCESS_TOKEN,
+        CONF_ACCESS_TOKEN_EXPIRES_AT,
+        CONF_AUTH_METHOD,
+        CONF_REFRESH_TOKEN,
+        CONF_REFRESH_TOKEN_EXPIRES_AT,
+    )
+
+    refresh_started = asyncio.Event()
+    finish_refresh = asyncio.Event()
+    updated_entries: list[dict] = []
+
+    async def slow_refresh(session, *, client_id, refresh_token):
+        refresh_started.set()
+        await finish_refresh.wait()
+        return {
+            CONF_AUTH_METHOD: AUTH_METHOD_OAUTH,
+            CONF_ACCESS_TOKEN: "rotated-access-token",
+            CONF_ACCESS_TOKEN_EXPIRES_AT: int(time.time()) + 3600,
+            CONF_REFRESH_TOKEN: "rotated-refresh-token",
+            CONF_REFRESH_TOKEN_EXPIRES_AT: int(time.time()) + 86400,
+        }
+
+    monkeypatch.setattr(auth_mod, "refresh_oauth_token", slow_refresh)
+    monkeypatch.setattr(
+        "homeassistant.helpers.aiohttp_client.async_get_clientsession",
+        lambda hass: SimpleNamespace(),
+    )
+
+    entry = SimpleNamespace(
+        entry_id="entry-1",
+        data={
+            CONF_AUTH_METHOD: AUTH_METHOD_OAUTH,
+            CONF_ACCESS_TOKEN: "expired-access-token",
+            CONF_ACCESS_TOKEN_EXPIRES_AT: int(time.time()) - 10,
+            CONF_REFRESH_TOKEN: "old-refresh-token",
+            CONF_REFRESH_TOKEN_EXPIRES_AT: int(time.time()) + 86400,
+        },
+        options={"ai_task_timeout": 1},
+    )
+
+    def update_entry(target, *, data):
+        target.data = data
+        updated_entries.append(dict(data))
+
+    hass = SimpleNamespace(
+        data={},
+        config_entries=SimpleNamespace(async_update_entry=update_entry),
+    )
+    store = CredentialStore(hass, entry, client_id="client-123")
+
+    model = _decision_model()
+    runtime = SimpleNamespace(
+        hass=hass,
+        entry=entry,
+        is_started=True,
+        decision_models=[model],
+        decision_model=Mock(return_value=model),
+        async_list_models=AsyncMock(return_value=[]),
+        credentials=store,
+        backend=None,
+        client=SimpleNamespace(
+            rpc=SimpleNamespace(decisions=SimpleNamespace(ask=AsyncMock()))
+        ),
+    )
+    task = ai_task.EvaluationTask(
+        name="Timeout during refresh",
+        state="ok",
+        questions={"ok": {"type": "noul", "instructions": "OK?"}},
+    )
+
+    # Trigger timeout after 50ms while OAuth rotation is in flight.
+    monkeypatch.setattr(
+        "custom_components.github_copilot.decisions._clamp_timeout_ms",
+        lambda _ms: 50,
+    )
+
+    eval_coro = asyncio.create_task(async_evaluate_decision(runtime, task))
+    await refresh_started.wait()
+    await asyncio.sleep(0.1)
+    finish_refresh.set()
+
+    with pytest.raises(HomeAssistantError, match="timed out"):
+        await eval_coro
+
+    # Rotated tokens MUST have been persisted despite the decision timeout.
+    assert len(updated_entries) == 1
+    assert entry.data[CONF_ACCESS_TOKEN] == "rotated-access-token"
+    assert entry.data[CONF_REFRESH_TOKEN] == "rotated-refresh-token"

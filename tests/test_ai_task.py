@@ -644,6 +644,7 @@ async def test_decision_evaluation_lifecycle_admission_cancel_and_shutdown(ai_se
         is_started=True,
         decision_models=[model],
         decision_model=Mock(return_value=model),
+        async_list_models=AsyncMock(return_value=[]),
         credentials=SimpleNamespace(
             async_get_access_token=AsyncMock(return_value="token")
         ),
@@ -665,23 +666,22 @@ async def test_decision_evaluation_lifecycle_admission_cancel_and_shutdown(ai_se
         questions={"home": {"type": "noul", "instructions": "Home?"}},
     )
 
-    # 1. Saturate admission slots and verify an extra concurrent evaluation is rejected.
-    occupants = [
-        asyncio.create_task(decision_entity._async_evaluate(eval_task))
-        for _ in range(MAX_CONCURRENT_TURNS)
-    ]
+    # 1. A single in-flight evaluation guards against concurrent AI tasks while
+    #    leaving conversation slot(s) free for Assist.
+    occupant = asyncio.create_task(decision_entity._async_evaluate(eval_task))
     await started.wait()
-    while in_flight < MAX_CONCURRENT_TURNS:
-        await asyncio.sleep(0)
-    with pytest.raises(HomeAssistantError, match="busy"):
+    assert in_flight == 1
+    assert MAX_CONCURRENT_TURNS >= 2
+    assert not backend._turn_slots.locked()
+    with pytest.raises(HomeAssistantError, match="another AI Task"):
         await decision_entity._async_evaluate(eval_task)
 
-    # 2. Caller cancellation drains cleanly and releases slots.
-    for task in occupants:
-        task.cancel()
-    results = await asyncio.gather(*occupants, return_exceptions=True)
-    assert all(isinstance(r, asyncio.CancelledError) for r in results)
+    # 2. Caller cancellation drains cleanly and releases both _task_active and slots.
+    occupant.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await occupant
     assert in_flight == 0
+    assert not backend._task_active
 
     # 3. Shutdown cancels and drains an in-flight evaluation with a shutdown error.
     started.clear()
@@ -691,3 +691,84 @@ async def test_decision_evaluation_lifecycle_admission_cancel_and_shutdown(ai_se
     assert in_flight == 0
     with pytest.raises(HomeAssistantError, match="shutting down"):
         await inflight_eval
+
+
+async def test_decision_entity_bounded_recovery_after_startup_failure(
+    ai_setup, monkeypatch
+):
+    from copilot.rpc import DecisionModelInfo, DecisionModelLimits
+
+    from custom_components.github_copilot import ai_task as ai_task_mod
+    from custom_components.github_copilot.ai_task import GitHubCopilotDecisionTaskEntity
+    from custom_components.github_copilot.const import DOMAIN
+
+    model = DecisionModelInfo(
+        id="decision-v1",
+        name="Decision v1",
+        is_default=True,
+        supports_refusals=True,
+        limits=DecisionModelLimits(
+            max_json_depth=8,
+            max_levels=10,
+            max_options=16,
+            max_questions=32,
+            max_request_bytes=65536,
+            min_levels=2,
+            min_options=2,
+        ),
+    )
+
+    callbacks = []
+    unsubs = []
+
+    def fake_track_interval(hass, callback_fn, interval):
+        callbacks.append((callback_fn, interval))
+        unsub = Mock()
+        unsubs.append(unsub)
+        return unsub
+
+    monkeypatch.setattr(ai_task_mod, "async_track_time_interval", fake_track_interval)
+
+    runtime = SimpleNamespace(
+        hass=ai_setup.hass,
+        entry=ai_setup.entry,
+        is_started=True,
+        decision_models=None,
+        decision_model=lambda preferred_id=None: (
+            runtime.decision_models[0] if runtime.decision_models else None
+        ),
+        backend=SimpleNamespace(_closed=False),
+        async_list_models=AsyncMock(),
+    )
+    ai_setup.hass.data[DOMAIN]["test"] = runtime
+
+    decision_entity = GitHubCopilotDecisionTaskEntity(ai_setup.entry)
+    decision_entity.hass = ai_setup.hass
+    decision_entity.entity_id = "ai_task.github_copilot_decisions"
+    decision_entity.platform = SimpleNamespace(domain=DOMAIN)
+    decision_entity.async_write_ha_state = Mock()
+
+    # Unknown catalog schedules a recovery timer.
+    decision_entity._refresh_features()
+    assert decision_entity.supported_features == ai_setup.ai_task.AITaskEntityFeature(0)
+    assert len(callbacks) == 1
+
+    # First retry fails transiently; timer remains active.
+    runtime.async_list_models.side_effect = RuntimeError("transient outage")
+    await callbacks[0][0](None)
+    assert runtime.async_list_models.await_count == 1
+    assert not unsubs[0].called
+
+    # Second retry populates decision_models -> enables EVALUATE and cancels timer.
+    async def succeed(*, force_refresh=False):
+        assert force_refresh is True
+        runtime.decision_models = [model]
+        decision_entity._refresh_features()
+        return []
+
+    runtime.async_list_models.side_effect = succeed
+    await callbacks[0][0](None)
+    assert decision_entity.supported_features == (
+        ai_setup.ai_task.AITaskEntityFeature.EVALUATE
+    )
+    unsubs[0].assert_called_once()

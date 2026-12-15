@@ -1303,3 +1303,130 @@ async def test_failed_fallback_model_probe_preserves_existing_decision_models(
         await runtime.async_list_models(force_refresh=True)
     assert runtime.decision_models == [existing_decision]
     assert runtime.image_models == [existing_image]
+
+
+def test_sdk_decision_rpc_types_and_model_list_contract():
+    """Verify copilot.rpc decision types, ModelList parsing, and wire decoding."""
+    from copilot.rpc import (
+        DecisionAnswer,
+        DecisionAnswerKind,
+        DecisionContext,
+        DecisionContextKind,
+        DecisionErrorData,
+        DecisionErrorKind,
+        DecisionLevel,
+        DecisionModelInfo,
+        DecisionModelLimits,
+        DecisionOption,
+        DecisionProbability,
+        DecisionQuestion,
+        DecisionQuestionKind,
+        DecisionsAskRequest,
+        DecisionsAskResult,
+        ModelList,
+        ServerDecisionsApi,
+    )
+
+    assert callable(getattr(ServerDecisionsApi, "ask", None))
+
+    catalog = ModelList.from_dict(
+        {
+            "models": [],
+            "decisionModels": [
+                {
+                    "id": "decision-v1",
+                    "name": "Decision v1",
+                    "isDefault": True,
+                    "supportsRefusals": True,
+                    "limits": {
+                        "maxJsonDepth": 10,
+                        "maxLevels": 10,
+                        "maxOptions": 16,
+                        "maxQuestions": 32,
+                        "maxRequestBytes": 65536,
+                        "minLevels": 2,
+                        "minOptions": 2,
+                    },
+                }
+            ],
+        }
+    )
+    assert catalog.decision_models is not None
+    assert len(catalog.decision_models) == 1
+    dm = catalog.decision_models[0]
+    assert isinstance(dm, DecisionModelInfo)
+    assert dm.id == "decision-v1"
+    assert dm.is_default is True
+    assert dm.supports_refusals is True
+    assert isinstance(dm.limits, DecisionModelLimits)
+    assert dm.limits.max_questions == 32
+
+    req = DecisionsAskRequest(
+        context=DecisionContext(kind=DecisionContextKind.JSON, value={"temp": 72}),
+        questions=[
+            DecisionQuestion(
+                kind=DecisionQuestionKind.BOOLEAN,
+                name="comfortable",
+                instructions="Is it comfortable?",
+            ),
+            DecisionQuestion(
+                kind=DecisionQuestionKind.CHOICE,
+                name="action",
+                instructions="What to do?",
+                options=[
+                    DecisionOption(value="cool", description="Cool"),
+                    DecisionOption(value="hold", description="Hold"),
+                ],
+            ),
+            DecisionQuestion(
+                kind=DecisionQuestionKind.SCORE,
+                name="urgency",
+                instructions="How urgent?",
+                levels=[
+                    DecisionLevel(label="0", description="Low"),
+                    DecisionLevel(label="1", description="High"),
+                ],
+            ),
+        ],
+        model="decision-v1",
+        timeout_ms=10000,
+    )
+    serialized = req.to_dict()
+    assert serialized["model"] == "decision-v1"
+    assert serialized["timeoutMs"] == 10000
+    assert len(serialized["questions"]) == 3
+
+    parsed = DecisionsAskResult.from_dict(
+        {
+            "model": "decision-v1",
+            "latencyMs": 42,
+            "answers": [
+                {"kind": "boolean", "name": "comfortable", "probability": 0.9},
+                {
+                    "kind": "choice",
+                    "name": "action",
+                    "value": "hold",
+                    "probabilities": [
+                        {"value": "cool", "probability": 0.1},
+                        {"value": "hold", "probability": 0.9},
+                    ],
+                },
+                {
+                    "kind": "score",
+                    "name": "urgency",
+                    "score": 0.2,
+                    "probabilities": [
+                        {"label": "0", "probability": 0.8},
+                        {"label": "1", "probability": 0.2},
+                    ],
+                },
+            ],
+        }
+    )
+    assert isinstance(parsed.answers[0], DecisionAnswer)
+    assert parsed.answers[0].kind == DecisionAnswerKind.BOOLEAN
+    assert parsed.answers[1].probabilities is not None
+    assert isinstance(parsed.answers[1].probabilities[0], DecisionProbability)
+
+    err = DecisionErrorData.from_dict({"kind": "rateLimited", "retryAfterMs": 500})
+    assert err.kind == DecisionErrorKind.RATE_LIMITED

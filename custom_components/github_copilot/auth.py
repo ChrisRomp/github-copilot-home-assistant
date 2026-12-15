@@ -298,23 +298,47 @@ class CredentialStore:
                     async_get_clientsession,
                 )
 
-                try:
-                    rotated = await refresh_oauth_token(
-                        async_get_clientsession(self.hass),
-                        client_id=self.client_id,
-                        refresh_token=refresh_token,
+                async def _rotate_and_persist(
+                    snapshot: Mapping[str, Any] = data,
+                    token_to_rotate: str = refresh_token,
+                ) -> tuple[str | None, Exception | None]:
+                    try:
+                        rotated = await refresh_oauth_token(
+                            async_get_clientsession(self.hass),
+                            client_id=self.client_id,
+                            refresh_token=token_to_rotate,
+                        )
+                    except (OAuthError, ReauthenticationRequired) as err:
+                        return None, err
+                    # Reauth can replace credentials while GitHub rotates the old pair.
+                    if self._credentials_changed(snapshot):
+                        return None, None
+                    self.hass.config_entries.async_update_entry(
+                        self.entry, data={**self.entry.data, **rotated}
                     )
-                except (OAuthError, ReauthenticationRequired):
+                    return rotated[CONF_ACCESS_TOKEN], None
+
+                # Shield and drain token rotation + persistence so caller timeouts
+                # cannot discard a rotated refresh token pair mid-flight.
+                refresh_task = asyncio.create_task(_rotate_and_persist())
+                interrupted: asyncio.CancelledError | None = None
+                while not refresh_task.done():
+                    try:
+                        await asyncio.shield(refresh_task)
+                    except asyncio.CancelledError as err:
+                        interrupted = err
+                if interrupted is not None:
+                    if not refresh_task.cancelled():
+                        refresh_task.exception()
+                    raise interrupted
+                token_or_none, refresh_err = refresh_task.result()
+                if refresh_err is not None:
                     if self._credentials_changed(data):
                         continue
-                    raise
-                # Reauth can replace credentials while GitHub is rotating the old pair.
-                if self._credentials_changed(data):
+                    raise refresh_err
+                if token_or_none is None:
                     continue
-                self.hass.config_entries.async_update_entry(
-                    self.entry, data={**self.entry.data, **rotated}
-                )
-                return rotated[CONF_ACCESS_TOKEN]
+                return token_or_none
 
     def _credentials_changed(self, snapshot: Mapping[str, Any]) -> bool:
         """Reject responses belonging to a superseded sign-in."""

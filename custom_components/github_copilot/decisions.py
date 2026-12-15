@@ -47,6 +47,7 @@ _OPTION_VALUE_RE = re.compile(r"^[A-Za-z0-9._:/@-]{1,64}$")
 _DEFAULT_MAX_QUESTIONS = 32
 _DEFAULT_MIN_OPTIONS = 2
 _DEFAULT_MIN_LEVELS = 2
+_DEFAULT_MAX_STATE_BYTES = 1_048_576
 _MIN_TIMEOUT_MS = 250
 _MAX_TIMEOUT_MS = 30_000
 
@@ -109,13 +110,48 @@ def _build_context(state: Any) -> DecisionContext:
     )
 
 
-def _validate_json_depth(value: Any, max_depth: int) -> None:
-    """Validate that a JSON dict/list structure is acyclic and within max_depth."""
-    if not isinstance(value, (dict, list)):
+def _primitive_json_bytes(value: Any) -> int:
+    """Return a safe lower bound on the UTF-8 JSON byte length of a primitive."""
+    if value is None:
+        return 4
+    if isinstance(value, bool):
+        return 4 if value else 5
+    if isinstance(value, str):
+        return len(value.encode("utf-8")) + 2
+    if isinstance(value, (int, float)):
+        return len(str(value))
+    raise HomeAssistantError("Decision state could not be serialized to JSON.")
+
+
+def _validate_state_structure(
+    value: Any,
+    *,
+    max_depth: int | None,
+    max_bytes: int,
+) -> None:
+    """Validate that state is acyclic and bounded in depth and expanded size.
+
+    Runs before synchronous JSON serialization so shared-container DAGs cannot
+    expand exponentially and freeze the event loop or exhaust memory.
+    """
+    if isinstance(value, str):
+        if len(value.encode("utf-8")) > max_bytes:
+            raise HomeAssistantError(
+                _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+            )
         return
+    if not isinstance(value, (dict, list, tuple)):
+        if _primitive_json_bytes(value) > max_bytes:
+            raise HomeAssistantError(
+                _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+            )
+        return
+
     active: set[int] = set()
     max_height: dict[int, int] = {}
+    memo_bytes: dict[int, int] = {}
     frame_height: dict[int, int] = {}
+    frame_bytes: dict[int, int] = {}
     # Stack entries: (container, depth, parent_id, is_exit)
     stack: list[tuple[Any, int, int | None, bool]] = [(value, 1, None, False)]
     while stack:
@@ -123,13 +159,20 @@ def _validate_json_depth(value: Any, max_depth: int) -> None:
         node_id = id(current)
         if is_exit:
             height = frame_height.pop(node_id)
+            size = frame_bytes.pop(node_id)
             active.remove(node_id)
             max_height[node_id] = height
+            memo_bytes[node_id] = size
             if parent_id is not None:
                 frame_height[parent_id] = max(frame_height[parent_id], 1 + height)
+                frame_bytes[parent_id] += size
+                if frame_bytes[parent_id] > max_bytes:
+                    raise HomeAssistantError(
+                        _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+                    )
             continue
 
-        if depth > max_depth:
+        if max_depth is not None and depth > max_depth:
             raise HomeAssistantError(
                 f"Decision context exceeds the model JSON nesting limit of {max_depth}."
             )
@@ -137,25 +180,65 @@ def _validate_json_depth(value: Any, max_depth: int) -> None:
             raise HomeAssistantError("Decision state contains a circular reference.")
         cached_height = max_height.get(node_id)
         if cached_height is not None:
-            if depth + cached_height - 1 > max_depth:
+            if max_depth is not None and depth + cached_height - 1 > max_depth:
                 raise HomeAssistantError(
                     "Decision context exceeds the model JSON nesting limit of "
                     f"{max_depth}."
                 )
+            cached_size = memo_bytes[node_id]
             if parent_id is not None:
                 frame_height[parent_id] = max(
                     frame_height[parent_id], 1 + cached_height
                 )
+                frame_bytes[parent_id] += cached_size
+                if frame_bytes[parent_id] > max_bytes:
+                    raise HomeAssistantError(
+                        _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+                    )
             continue
 
         active.add(node_id)
         frame_height[node_id] = 1
+        # Account for opening/closing delimiters plus separators between items.
+        item_count = len(current)
+        base_size = 2 + max(0, item_count - 1)
+        if base_size > max_bytes:
+            raise HomeAssistantError(
+                _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+            )
+        frame_bytes[node_id] = base_size
         stack.append((current, depth, parent_id, True))
-        children = current.values() if isinstance(current, dict) else current
         next_depth = depth + 1
-        for child in children:
-            if isinstance(child, (dict, list)):
-                stack.append((child, next_depth, node_id, False))
+        if isinstance(current, dict):
+            for key, child in current.items():
+                if not isinstance(key, (str, int, float, bool)) and key is not None:
+                    raise HomeAssistantError(
+                        "Decision state could not be serialized to JSON."
+                    )
+                key_str = key if isinstance(key, str) else str(key)
+                frame_bytes[node_id] += len(key_str.encode("utf-8")) + 3
+                if frame_bytes[node_id] > max_bytes:
+                    raise HomeAssistantError(
+                        _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+                    )
+                if isinstance(child, (dict, list, tuple)):
+                    stack.append((child, next_depth, node_id, False))
+                else:
+                    frame_bytes[node_id] += _primitive_json_bytes(child)
+                    if frame_bytes[node_id] > max_bytes:
+                        raise HomeAssistantError(
+                            _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+                        )
+        else:
+            for child in current:
+                if isinstance(child, (dict, list, tuple)):
+                    stack.append((child, next_depth, node_id, False))
+                else:
+                    frame_bytes[node_id] += _primitive_json_bytes(child)
+                    if frame_bytes[node_id] > max_bytes:
+                        raise HomeAssistantError(
+                            _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+                        )
 
 
 def _clamp_timeout_ms(timeout_ms: int) -> int:
@@ -240,9 +323,21 @@ def build_decision_request(
     max_json_depth = _limit_value(limits, "max_json_depth")
     max_request_bytes = _limit_value(limits, "max_request_bytes")
 
+    is_json_context = isinstance(task.state, dict) or (
+        isinstance(task.state, list)
+        and bool(task.state)
+        and all(isinstance(item, dict) for item in task.state)
+    )
+    _validate_state_structure(
+        task.state,
+        max_depth=max_json_depth if is_json_context else None,
+        max_bytes=(
+            max_request_bytes
+            if max_request_bytes is not None
+            else _DEFAULT_MAX_STATE_BYTES
+        ),
+    )
     context = _build_context(task.state)
-    if context.kind == DecisionContextKind.JSON and max_json_depth is not None:
-        _validate_json_depth(context.value, max_json_depth)
 
     sdk_questions: list[DecisionQuestion] = []
     choice_key_maps: dict[str, dict[str, str]] = {}
@@ -278,6 +373,7 @@ def build_decision_request(
             for original_key, description in criteria.items():
                 if _OPTION_VALUE_RE.fullmatch(original_key):
                     wire_value = original_key
+                    wire_description = description
                 else:
                     while True:
                         candidate = f"opt_{alias_index}"
@@ -288,9 +384,14 @@ def build_decision_request(
                         ):
                             wire_value = candidate
                             break
+                    wire_description = (
+                        f"{original_key}: {description}"
+                        if description
+                        else original_key
+                    )
                 alias_to_original[wire_value] = original_key
                 options.append(
-                    DecisionOption(value=wire_value, description=description)
+                    DecisionOption(value=wire_value, description=wire_description)
                 )
             choice_key_maps[qid] = alias_to_original
             sdk_questions.append(
@@ -516,25 +617,31 @@ async def async_evaluate_decision(
 
     try:
         async with asyncio.timeout(deadline_seconds):
-            if runtime.decision_models is None:
-                try:
-                    await runtime.async_list_models(force_refresh=True)
-                except ReauthenticationRequired:
-                    await async_start_reauth_flow(runtime.hass, runtime.entry)
-                    raise HomeAssistantError(
-                        "GitHub Copilot authentication was rejected. "
-                        "Reauthenticate in Home Assistant."
-                    ) from None
-                except TimeoutError:
-                    raise
-                except Exception as err:
-                    if is_quota_error(err):
-                        if runtime.backend is not None:
-                            runtime.backend.report_quota_exceeded()
-                        raise HomeAssistantError(QUOTA_EXCEEDED_ERROR) from None
+            force_refresh = runtime.decision_models is None
+            try:
+                await runtime.async_list_models(force_refresh=force_refresh)
+            except ReauthenticationRequired:
+                await async_start_reauth_flow(runtime.hass, runtime.entry)
+                raise HomeAssistantError(
+                    "GitHub Copilot authentication was rejected. "
+                    "Reauthenticate in Home Assistant."
+                ) from None
+            except TimeoutError:
+                raise
+            except Exception as err:
+                if is_quota_error(err):
+                    if runtime.backend is not None:
+                        runtime.backend.report_quota_exceeded()
+                    raise HomeAssistantError(QUOTA_EXCEEDED_ERROR) from None
+                if runtime.decision_models is None:
                     raise HomeAssistantError(
                         "Could not load GitHub Copilot decision models."
                     ) from None
+                _LOGGER.debug(
+                    "Could not refresh GitHub Copilot decision catalog (%s); "
+                    "using cached decision models",
+                    type(err).__name__,
+                )
 
             model = runtime.decision_model(
                 runtime.entry.options.get(CONF_DECISION_MODEL)

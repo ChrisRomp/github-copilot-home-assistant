@@ -353,7 +353,14 @@ class ConversationBackend:
         from .decisions import async_evaluate_decision
 
         acquired = False
+        task_admitted = False
         try:
+            if self._task_active:
+                raise HomeAssistantError(
+                    "GitHub Copilot is busy with another AI Task. Use queued "
+                    "automation/script mode if requests should wait."
+                )
+            self._task_active = task_admitted = True
             try:
                 await asyncio.wait_for(self._turn_slots.acquire(), timeout=0.1)
             except TimeoutError:
@@ -365,6 +372,8 @@ class ConversationBackend:
                 raise HomeAssistantError("GitHub Copilot is shutting down.")
             return await async_evaluate_decision(runtime, task)
         finally:
+            if task_admitted:
+                self._task_active = False
             if acquired:
                 self._turn_slots.release()
 
