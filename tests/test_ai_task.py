@@ -450,6 +450,7 @@ async def test_real_evaluate_helper_runs_decisions_and_rejects_attachments(ai_se
 
     from custom_components.github_copilot.ai_task import GitHubCopilotDecisionTaskEntity
     from custom_components.github_copilot.const import DOMAIN
+    from custom_components.github_copilot.decisions import async_evaluate_decision
 
     model = DecisionModelInfo(
         id="decision-v1",
@@ -505,7 +506,9 @@ async def test_real_evaluate_helper_runs_decisions_and_rejects_attachments(ai_se
             async_get_access_token=AsyncMock(return_value="token")
         ),
         backend=SimpleNamespace(
-            report_quota_exceeded=Mock(), _clear_quota_issue=Mock()
+            report_quota_exceeded=Mock(),
+            _clear_quota_issue=Mock(),
+            async_evaluate_decision=async_evaluate_decision,
         ),
         client=SimpleNamespace(
             rpc=SimpleNamespace(decisions=SimpleNamespace(ask=ask_mock))
@@ -558,8 +561,133 @@ async def test_real_evaluate_helper_runs_decisions_and_rejects_attachments(ai_se
         await ai_setup.ai_task.async_evaluate(
             ai_setup.hass,
             entity_id=decision_entity.entity_id,
-            task_name="with-image",
-            state="check",
-            questions={"home": {"type": "noul", "instructions": "Anyone there?"}},
-            attachments=[{"media_content_id": "media-source://camera/camera.test"}],
+            task_name="with attachment",
+            state={"motion": True},
+            questions={"home": {"type": "noul", "instructions": "Home?"}},
+            attachments=[{"media_content_id": "media-source://camera/front"}],
         )
+
+
+async def test_decision_evaluation_lifecycle_admission_cancel_and_shutdown(ai_setup):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from copilot.rpc import (
+        DecisionAnswer,
+        DecisionAnswerKind,
+        DecisionModelInfo,
+        DecisionModelLimits,
+        DecisionsAskResult,
+    )
+    from homeassistant.exceptions import HomeAssistantError
+
+    from custom_components.github_copilot.ai_task import GitHubCopilotDecisionTaskEntity
+    from custom_components.github_copilot.backend import ConversationBackend
+    from custom_components.github_copilot.const import DOMAIN, MAX_CONCURRENT_TURNS
+
+    model = DecisionModelInfo(
+        id="decision-v1",
+        name="Decision v1",
+        is_default=True,
+        supports_refusals=True,
+        limits=DecisionModelLimits(
+            max_json_depth=8,
+            max_levels=10,
+            max_options=16,
+            max_questions=32,
+            max_request_bytes=65536,
+            min_levels=2,
+            min_options=2,
+        ),
+    )
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    in_flight = 0
+
+    async def slow_ask(request, *, timeout=None):
+        nonlocal in_flight
+        in_flight += 1
+        started.set()
+        try:
+            await release.wait()
+            return DecisionsAskResult(
+                answers=[
+                    DecisionAnswer(
+                        kind=DecisionAnswerKind.BOOLEAN, name="home", probability=0.8
+                    )
+                ],
+                latency_ms=10,
+                model="decision-v1",
+            )
+        finally:
+            in_flight -= 1
+
+    client = SimpleNamespace(
+        rpc=SimpleNamespace(
+            decisions=SimpleNamespace(ask=AsyncMock(side_effect=slow_ask))
+        )
+    )
+    backend = ConversationBackend(
+        ai_setup.hass,
+        ai_setup.entry,
+        client,
+        token_provider=AsyncMock(
+            return_value={"kind": "token", "accessToken": "token"}
+        ),
+        model_lister=AsyncMock(return_value=[]),
+        access_token_getter=AsyncMock(return_value="token"),
+    )
+    runtime = SimpleNamespace(
+        hass=ai_setup.hass,
+        entry=ai_setup.entry,
+        is_started=True,
+        decision_models=[model],
+        decision_model=Mock(return_value=model),
+        credentials=SimpleNamespace(
+            async_get_access_token=AsyncMock(return_value="token")
+        ),
+        backend=backend,
+        client=client,
+    )
+    ai_setup.hass.data[DOMAIN]["test"] = runtime
+
+    decision_entity = GitHubCopilotDecisionTaskEntity(ai_setup.entry)
+    decision_entity.hass = ai_setup.hass
+    decision_entity.entity_id = "ai_task.github_copilot_decisions"
+    decision_entity.platform = SimpleNamespace(domain=DOMAIN)
+    decision_entity.async_write_ha_state = Mock()
+    decision_entity._refresh_features()
+
+    eval_task = ai_setup.ai_task.EvaluationTask(
+        name="Lifecycle",
+        state={"motion": True},
+        questions={"home": {"type": "noul", "instructions": "Home?"}},
+    )
+
+    # 1. Saturate admission slots and verify an extra concurrent evaluation is rejected.
+    occupants = [
+        asyncio.create_task(decision_entity._async_evaluate(eval_task))
+        for _ in range(MAX_CONCURRENT_TURNS)
+    ]
+    await started.wait()
+    while in_flight < MAX_CONCURRENT_TURNS:
+        await asyncio.sleep(0)
+    with pytest.raises(HomeAssistantError, match="busy"):
+        await decision_entity._async_evaluate(eval_task)
+
+    # 2. Caller cancellation drains cleanly and releases slots.
+    for task in occupants:
+        task.cancel()
+    results = await asyncio.gather(*occupants, return_exceptions=True)
+    assert all(isinstance(r, asyncio.CancelledError) for r in results)
+    assert in_flight == 0
+
+    # 3. Shutdown cancels and drains an in-flight evaluation with a shutdown error.
+    started.clear()
+    inflight_eval = asyncio.create_task(decision_entity._async_evaluate(eval_task))
+    await started.wait()
+    await backend.async_stop()
+    assert in_flight == 0
+    with pytest.raises(HomeAssistantError, match="shutting down"):
+        await inflight_eval

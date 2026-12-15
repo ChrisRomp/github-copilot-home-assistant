@@ -46,6 +46,7 @@ from homeassistant.helpers.json import json_dumps
 from homeassistant.util import dt as dt_util
 
 from .api_errors import (
+    QUOTA_EXCEEDED_ERROR,
     is_authentication_error,
     is_model_unavailable_error,
     is_output_schema_error,
@@ -327,6 +328,45 @@ class ConversationBackend:
         if not isinstance(result, GeneratedImage):
             raise HomeAssistantError("Unexpected image task result type.")
         return result
+
+    async def async_evaluate_decision(self, runtime: Any, task: Any) -> Any:
+        """Run a decision evaluation under bounded admission and shutdown tracking."""
+        if self._closed:
+            raise HomeAssistantError("GitHub Copilot is shutting down.")
+        caller = asyncio.current_task()
+        assert caller is not None
+        work = asyncio.create_task(self._async_run_decision(runtime, task))
+        self._turn_tasks.add(work)
+        work.add_done_callback(self._turn_tasks.discard)
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            if not work.done() and not work.cancelling():
+                work.cancel()
+            await self._async_drain_work(work)
+            if self._closed and not caller.cancelling():
+                raise HomeAssistantError("GitHub Copilot is shutting down.") from None
+            raise
+
+    async def _async_run_decision(self, runtime: Any, task: Any) -> Any:
+        """Own decision admission without tracking HA's caller task."""
+        from .decisions import async_evaluate_decision
+
+        acquired = False
+        try:
+            try:
+                await asyncio.wait_for(self._turn_slots.acquire(), timeout=0.1)
+            except TimeoutError:
+                raise HomeAssistantError(
+                    "GitHub Copilot is busy. Please try again."
+                ) from None
+            acquired = True
+            if self._closed:
+                raise HomeAssistantError("GitHub Copilot is shutting down.")
+            return await async_evaluate_decision(runtime, task)
+        finally:
+            if acquired:
+                self._turn_slots.release()
 
     async def _async_submit_turn(
         self,
@@ -1734,11 +1774,7 @@ class ConversationBackend:
         if not is_quota_error(error, event):
             return
         self.report_quota_exceeded()
-        raise HomeAssistantError(
-            "GitHub Copilot quota exceeded. Check your AI Credits usage and limits "
-            "in GitHub, or contact your organization administrator. See Settings > "
-            "Repairs for details."
-        ) from error
+        raise HomeAssistantError(QUOTA_EXCEEDED_ERROR) from error
 
     def report_quota_exceeded(self) -> None:
         """Record quota failures from conversation or model-discovery requests."""

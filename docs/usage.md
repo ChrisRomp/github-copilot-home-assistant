@@ -444,7 +444,7 @@ data:
       type: choice
       instructions: Which hallway lighting level fits best?
       criteria:
-        off: Keep lights off.
+        "off": Keep lights off.
         nightlight: Turn on dim nightlight.
         full: Turn on full brightness.
     urgency:

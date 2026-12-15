@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import math
 import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
@@ -24,7 +26,11 @@ from copilot.rpc import (
 from homeassistant.components import ai_task
 from homeassistant.exceptions import HomeAssistantError
 
-from .api_errors import is_authentication_error, is_quota_error
+from .api_errors import (
+    QUOTA_EXCEEDED_ERROR,
+    is_authentication_error,
+    is_quota_error,
+)
 from .auth import OAuthError, ReauthenticationRequired, async_start_reauth_flow
 from .const import (
     CONF_AI_TASK_TIMEOUT,
@@ -43,7 +49,6 @@ _DEFAULT_MIN_OPTIONS = 2
 _DEFAULT_MIN_LEVELS = 2
 _MIN_TIMEOUT_MS = 250
 _MAX_TIMEOUT_MS = 30_000
-_RPC_TIMEOUT_GRACE_SECONDS = 5.0
 
 _ATTACHMENTS_UNSUPPORTED_ERROR = (
     "GitHub Copilot decision models do not support file or image attachments yet."
@@ -92,10 +97,39 @@ def _build_context(state: Any) -> DecisionContext:
         and all(isinstance(item, dict) for item in state)
     ):
         return DecisionContext(kind=DecisionContextKind.JSON, value=state)
+    try:
+        serialized = json.dumps(state, ensure_ascii=False)
+    except (TypeError, ValueError):
+        raise HomeAssistantError(
+            "Decision state could not be serialized to JSON."
+        ) from None
     return DecisionContext(
         kind=DecisionContextKind.TEXT,
-        text=json.dumps(state, ensure_ascii=False),
+        text=serialized,
     )
+
+
+def _json_depth(value: Any) -> int:
+    """Return the maximum nesting depth of a JSON dict/list structure iteratively."""
+    max_depth = 0
+    stack: list[tuple[Any, int]] = [(value, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if isinstance(current, dict):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                max_depth = next_depth
+            for child in current.values():
+                if isinstance(child, (dict, list)):
+                    stack.append((child, next_depth))
+        elif isinstance(current, list):
+            next_depth = depth + 1
+            if next_depth > max_depth:
+                max_depth = next_depth
+            for child in current:
+                if isinstance(child, (dict, list)):
+                    stack.append((child, next_depth))
+    return max_depth
 
 
 def _clamp_timeout_ms(timeout_ms: int) -> int:
@@ -109,6 +143,45 @@ def _limit_value(limits: Any, attr: str, default: int | None = None) -> int | No
         return default
     value = getattr(limits, attr, None)
     return int(value) if isinstance(value, int) and value > 0 else default
+
+
+def _validate_probability(value: Any, qid: str) -> float:
+    """Parse and validate a finite probability in [0.0, 1.0]."""
+    if isinstance(value, bool):
+        raise HomeAssistantError(
+            f"Decision model returned an invalid probability for '{qid}'."
+        )
+    try:
+        prob = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise HomeAssistantError(
+            f"Decision model returned an invalid probability for '{qid}'."
+        ) from None
+    if not math.isfinite(prob) or prob < 0.0 or prob > 1.0:
+        raise HomeAssistantError(
+            f"Decision model returned an invalid probability for '{qid}'."
+        )
+    return prob
+
+
+def _validate_score(value: Any, expected_count: int, qid: str) -> float:
+    """Parse and validate a finite score in [0.0, expected_count - 1]."""
+    if isinstance(value, bool):
+        raise HomeAssistantError(
+            f"Decision model returned an invalid score for '{qid}'."
+        )
+    try:
+        score = float(value)
+    except (TypeError, ValueError, OverflowError):
+        raise HomeAssistantError(
+            f"Decision model returned an invalid score for '{qid}'."
+        ) from None
+    max_score = float(max(0, expected_count - 1))
+    if not math.isfinite(score) or score < 0.0 or score > max_score:
+        raise HomeAssistantError(
+            f"Decision model returned an invalid score for '{qid}'."
+        )
+    return score
 
 
 def build_decision_request(
@@ -138,6 +211,19 @@ def build_decision_request(
     max_options = _limit_value(limits, "max_options")
     min_levels = _limit_value(limits, "min_levels", _DEFAULT_MIN_LEVELS)
     max_levels = _limit_value(limits, "max_levels")
+    max_json_depth = _limit_value(limits, "max_json_depth")
+    max_request_bytes = _limit_value(limits, "max_request_bytes")
+
+    context = _build_context(task.state)
+    if (
+        context.kind == DecisionContextKind.JSON
+        and max_json_depth is not None
+        and _json_depth(context.value) > max_json_depth
+    ):
+        raise HomeAssistantError(
+            f"Decision context exceeds the model JSON nesting limit of "
+            f"{max_json_depth}."
+        )
 
     sdk_questions: list[DecisionQuestion] = []
     choice_key_maps: dict[str, dict[str, str]] = {}
@@ -227,12 +313,27 @@ def build_decision_request(
             )
 
     request = DecisionsAskRequest(
-        context=_build_context(task.state),
+        context=context,
         questions=sdk_questions,
         git_hub_token=access_token,
         model=getattr(model, "id", None) if model is not None else None,
         timeout_ms=_clamp_timeout_ms(timeout_ms),
     )
+
+    if max_request_bytes is not None:
+        try:
+            payload_bytes = len(
+                json.dumps(request.to_dict(), ensure_ascii=False).encode("utf-8")
+            )
+        except (TypeError, ValueError):
+            raise HomeAssistantError(
+                "Decision state could not be serialized to JSON."
+            ) from None
+        if payload_bytes > max_request_bytes:
+            raise HomeAssistantError(
+                _DECISION_ERROR_MESSAGES[DecisionErrorKind.TOO_LARGE]
+            )
+
     return request, choice_key_maps
 
 
@@ -246,9 +347,7 @@ def parse_decision_result(
     for answer in result.answers:
         qid = answer.name
         if qid not in task.questions:
-            raise HomeAssistantError(
-                f"Decision model returned an unknown question ID '{qid}'."
-            )
+            raise HomeAssistantError("Decision model returned an unknown question ID.")
         if qid in answers:
             raise HomeAssistantError(
                 f"Decision model returned duplicate answers for question '{qid}'."
@@ -266,7 +365,9 @@ def parse_decision_result(
                 raise HomeAssistantError(
                     f"Decision model returned an invalid boolean answer for '{qid}'."
                 )
-            answers[qid] = ai_task.NoulAnswer(noul=float(answer.probability))
+            answers[qid] = ai_task.NoulAnswer(
+                noul=_validate_probability(answer.probability, qid)
+            )
 
         elif qtype == "choice":
             if (
@@ -284,18 +385,21 @@ def parse_decision_result(
                 )
             probabilities: dict[str, float] = {}
             for item in answer.probabilities:
-                if item.value is None or item.value not in alias_map:
+                wire_value = item.value if item.value is not None else item.label
+                if wire_value is None or wire_value not in alias_map:
                     raise HomeAssistantError(
                         f"Decision model returned an unknown option probability "
                         f"for '{qid}'."
                     )
-                original_key = alias_map[item.value]
+                original_key = alias_map[wire_value]
                 if original_key in probabilities:
                     raise HomeAssistantError(
                         f"Decision model returned duplicate option probabilities "
                         f"for '{qid}'."
                     )
-                probabilities[original_key] = float(item.probability)
+                probabilities[original_key] = _validate_probability(
+                    item.probability, qid
+                )
             expected_keys = set(question["criteria"].keys())
             if set(probabilities.keys()) != expected_keys:
                 raise HomeAssistantError(
@@ -317,26 +421,26 @@ def parse_decision_result(
                     f"Decision model returned an invalid score answer for '{qid}'."
                 )
             expected_count = len(question["criteria"])
+            expected_labels = {str(i): i for i in range(expected_count)}
             by_index: dict[int, float] = {}
             for item in answer.probabilities:
-                if item.label is None or not item.label.isdigit():
+                if item.label is None or item.label not in expected_labels:
                     raise HomeAssistantError(
                         f"Decision model returned an invalid score level for '{qid}'."
                     )
-                idx = int(item.label)
-                if idx < 0 or idx >= expected_count or idx in by_index:
+                idx = expected_labels[item.label]
+                if idx in by_index:
                     raise HomeAssistantError(
-                        f"Decision model returned an out-of-range or duplicate "
-                        f"score level for '{qid}'."
+                        f"Decision model returned a duplicate score level for '{qid}'."
                     )
-                by_index[idx] = float(item.probability)
+                by_index[idx] = _validate_probability(item.probability, qid)
             if len(by_index) != expected_count:
                 raise HomeAssistantError(
                     f"Decision model returned mismatched score level probabilities "
                     f"for '{qid}'."
                 )
             answers[qid] = ai_task.ScoreAnswer(
-                score=float(answer.score),
+                score=_validate_score(answer.score, expected_count, qid),
                 probabilities=[by_index[i] for i in range(expected_count)],
             )
 
@@ -377,99 +481,120 @@ async def async_evaluate_decision(
     if runtime.client is None or not runtime.is_started:
         raise HomeAssistantError("GitHub Copilot is not ready.")
 
-    if runtime.decision_models is None:
-        try:
-            await runtime.async_list_models()
-        except ReauthenticationRequired as err:
-            await async_start_reauth_flow(runtime.hass, runtime.entry)
-            raise HomeAssistantError(
-                "GitHub Copilot authentication was rejected. "
-                "Reauthenticate in Home Assistant."
-            ) from err
-        except Exception as err:
-            if is_quota_error(err):
-                if runtime.backend is not None:
-                    runtime.backend.report_quota_exceeded()
-                raise HomeAssistantError(
-                    "GitHub Copilot quota exceeded. Check your AI Credits usage "
-                    "and limits in GitHub, or contact your organization "
-                    "administrator. See Settings > Repairs for details."
-                ) from err
-            raise HomeAssistantError(
-                "Could not load GitHub Copilot decision models."
-            ) from err
-
-    model = runtime.decision_model(runtime.entry.options.get(CONF_DECISION_MODEL))
-    if model is None:
-        raise HomeAssistantError(
-            "No GitHub Copilot decision model is available for this account."
-        )
+    raw_timeout = runtime.entry.options.get(
+        CONF_AI_TASK_TIMEOUT, DEFAULT_AI_TASK_TIMEOUT
+    )
+    if (
+        not isinstance(raw_timeout, int)
+        or isinstance(raw_timeout, bool)
+        or raw_timeout < 1
+    ):
+        raise HomeAssistantError("Configure a positive AI Task timeout.")
+    timeout_ms = _clamp_timeout_ms(raw_timeout * 1000)
+    deadline_seconds = timeout_ms / 1000
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + deadline_seconds
 
     try:
-        access_token = await runtime.credentials.async_get_access_token()
-    except ReauthenticationRequired as err:
-        await async_start_reauth_flow(runtime.hass, runtime.entry)
-        raise HomeAssistantError(
-            "GitHub Copilot authentication expired. Reauthenticate in Home Assistant."
-        ) from err
-    except OAuthError as err:
-        raise HomeAssistantError(
-            "Could not refresh GitHub Copilot credentials."
-        ) from err
+        async with asyncio.timeout(deadline_seconds):
+            if runtime.decision_models is None:
+                try:
+                    await runtime.async_list_models(force_refresh=True)
+                except ReauthenticationRequired:
+                    await async_start_reauth_flow(runtime.hass, runtime.entry)
+                    raise HomeAssistantError(
+                        "GitHub Copilot authentication was rejected. "
+                        "Reauthenticate in Home Assistant."
+                    ) from None
+                except TimeoutError:
+                    raise
+                except Exception as err:
+                    if is_quota_error(err):
+                        if runtime.backend is not None:
+                            runtime.backend.report_quota_exceeded()
+                        raise HomeAssistantError(QUOTA_EXCEEDED_ERROR) from None
+                    raise HomeAssistantError(
+                        "Could not load GitHub Copilot decision models."
+                    ) from None
 
-    timeout_seconds = int(
-        runtime.entry.options.get(CONF_AI_TASK_TIMEOUT, DEFAULT_AI_TASK_TIMEOUT)
-    )
-    timeout_ms = _clamp_timeout_ms(timeout_seconds * 1000)
-    request, choice_key_maps = build_decision_request(
-        task,
-        model=model,
-        access_token=access_token,
-        timeout_ms=timeout_ms,
-    )
-
-    try:
-        result = await runtime.client.rpc.decisions.ask(
-            request,
-            timeout=timeout_ms / 1000 + _RPC_TIMEOUT_GRACE_SECONDS,
-        )
-    except Exception as err:
-        if is_quota_error(err):
-            if runtime.backend is not None:
-                runtime.backend.report_quota_exceeded()
-            raise HomeAssistantError(
-                "GitHub Copilot quota exceeded. Check your AI Credits usage and "
-                "limits in GitHub, or contact your organization administrator. "
-                "See Settings > Repairs for details."
-            ) from err
-
-        decision_error = _extract_decision_error(err)
-        if (
-            decision_error is not None
-            and decision_error.kind == DecisionErrorKind.UNAUTHENTICATED
-        ) or is_authentication_error(err):
-            await async_start_reauth_flow(runtime.hass, runtime.entry)
-            raise HomeAssistantError(
-                "GitHub Copilot authentication was rejected. "
-                "Reauthenticate in Home Assistant."
-            ) from err
-
-        if decision_error is not None:
-            message = _DECISION_ERROR_MESSAGES.get(
-                decision_error.kind,
-                "GitHub Copilot decision evaluation failed.",
+            model = runtime.decision_model(
+                runtime.entry.options.get(CONF_DECISION_MODEL)
             )
-            raise HomeAssistantError(message) from err
+            if model is None:
+                raise HomeAssistantError(
+                    "No GitHub Copilot decision model is available for this account."
+                )
 
-        if isinstance(err, TimeoutError):
-            raise HomeAssistantError(
-                "The GitHub Copilot decision request timed out."
-            ) from err
+            try:
+                access_token = await runtime.credentials.async_get_access_token()
+            except ReauthenticationRequired:
+                await async_start_reauth_flow(runtime.hass, runtime.entry)
+                raise HomeAssistantError(
+                    "GitHub Copilot authentication expired. "
+                    "Reauthenticate in Home Assistant."
+                ) from None
+            except OAuthError:
+                raise HomeAssistantError(
+                    "Could not refresh GitHub Copilot credentials."
+                ) from None
 
-        _LOGGER.debug("Copilot decision evaluation failed (%s)", type(err).__name__)
-        raise HomeAssistantError("GitHub Copilot decision evaluation failed.") from err
+            request, choice_key_maps = build_decision_request(
+                task,
+                model=model,
+                access_token=access_token,
+                timeout_ms=timeout_ms,
+            )
 
-    parsed = parse_decision_result(task, result, choice_key_maps)
+            remaining_seconds = max(0.05, deadline - loop.time())
+            try:
+                result = await runtime.client.rpc.decisions.ask(
+                    request,
+                    timeout=remaining_seconds,
+                )
+            except TimeoutError:
+                raise
+            except Exception as err:
+                if is_quota_error(err):
+                    if runtime.backend is not None:
+                        runtime.backend.report_quota_exceeded()
+                    raise HomeAssistantError(QUOTA_EXCEEDED_ERROR) from None
+
+                decision_error = _extract_decision_error(err)
+                if (
+                    decision_error is not None
+                    and decision_error.kind == DecisionErrorKind.UNAUTHENTICATED
+                ) or is_authentication_error(err):
+                    await async_start_reauth_flow(runtime.hass, runtime.entry)
+                    raise HomeAssistantError(
+                        "GitHub Copilot authentication was rejected. "
+                        "Reauthenticate in Home Assistant."
+                    ) from None
+
+                if decision_error is not None:
+                    message = _DECISION_ERROR_MESSAGES.get(
+                        decision_error.kind,
+                        "GitHub Copilot decision evaluation failed.",
+                    )
+                    raise HomeAssistantError(message) from None
+
+                _LOGGER.debug(
+                    "Copilot decision evaluation failed (%s)", type(err).__name__
+                )
+                raise HomeAssistantError(
+                    "GitHub Copilot decision evaluation failed."
+                ) from None
+    except TimeoutError:
+        raise HomeAssistantError(
+            _DECISION_ERROR_MESSAGES[DecisionErrorKind.TIMEOUT]
+        ) from None
+
+    try:
+        parsed = parse_decision_result(task, result, choice_key_maps)
+    except (TypeError, ValueError, OverflowError):
+        raise HomeAssistantError(
+            "GitHub Copilot returned an invalid decision response."
+        ) from None
+
     if runtime.backend is not None and callable(
         getattr(runtime.backend, "_clear_quota_issue", None)
     ):

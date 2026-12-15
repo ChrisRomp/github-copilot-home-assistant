@@ -359,7 +359,7 @@ async def test_async_evaluate_decision_clamps_timeout_and_clears_quota():
     assert result.answers["q"] == ai_task.NoulAnswer(noul=0.9)
     called_request = ask_mock.await_args.args[0]
     assert called_request.timeout_ms == 30_000
-    assert ask_mock.await_args.kwargs["timeout"] == 35.0
+    assert 0.05 <= ask_mock.await_args.kwargs["timeout"] <= 30.0
     runtime.backend._clear_quota_issue.assert_called_once()
 
 
@@ -486,3 +486,234 @@ async def test_async_evaluate_decision_passes_configured_decision_model():
     request = ask_mock.call_args.args[0]
     assert request.model == "decision-fast"
     assert result.answers["q"] == ai_task.NoulAnswer(noul=0.9)
+
+
+def test_build_decision_request_enforces_depth_and_byte_limits():
+    tight_model = DecisionModelInfo(
+        id="decision-tight",
+        name="Tight",
+        is_default=True,
+        supports_refusals=True,
+        limits=DecisionModelLimits(
+            max_json_depth=2,
+            max_levels=5,
+            max_options=5,
+            max_questions=5,
+            max_request_bytes=300,
+            min_levels=2,
+            min_options=2,
+        ),
+    )
+    deep_task = ai_task.EvaluationTask(
+        name="Deep",
+        state={"a": {"b": {"c": 1}}},
+        questions={"q": {"type": "noul", "instructions": "Deep?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="JSON nesting limit"):
+        build_decision_request(
+            deep_task, model=tight_model, access_token="tok", timeout_ms=5000
+        )
+
+    large_task = ai_task.EvaluationTask(
+        name="Large",
+        state="x" * 500,
+        questions={"q": {"type": "noul", "instructions": "Large?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="too large"):
+        build_decision_request(
+            large_task, model=tight_model, access_token="tok", timeout_ms=5000
+        )
+
+
+def test_parse_decision_result_accepts_label_shaped_choice_probabilities():
+    task = ai_task.EvaluationTask(
+        name="Choice",
+        state="ok",
+        questions={
+            "mode": {
+                "type": "choice",
+                "instructions": "Pick",
+                "criteria": {"eco": "Eco", "comfort": "Comfort"},
+            }
+        },
+    )
+    _, maps = build_decision_request(
+        task, model=_decision_model(), access_token="tok", timeout_ms=5000
+    )
+    result = DecisionsAskResult(
+        answers=[
+            DecisionAnswer(
+                kind=DecisionAnswerKind.CHOICE,
+                name="mode",
+                value="eco",
+                probabilities=[
+                    DecisionProbability(label="eco", probability=0.75),
+                    DecisionProbability(label="comfort", probability=0.25),
+                ],
+            )
+        ],
+        latency_ms=10,
+        model="decision-v1",
+    )
+    parsed = parse_decision_result(task, result, maps)
+    assert parsed.answers["mode"] == ai_task.ChoiceAnswer(
+        choice="eco", probabilities={"eco": 0.75, "comfort": 0.25}
+    )
+
+
+def test_parse_decision_result_sanitizes_unknown_qid_and_validates_numbers():
+    task = ai_task.EvaluationTask(
+        name="Validate",
+        state="ok",
+        questions={
+            "flag": {"type": "noul", "instructions": "Flag?"},
+            "lvl": {
+                "type": "score",
+                "instructions": "Level?",
+                "criteria": ["Low", "High"],
+            },
+        },
+    )
+    # Unknown question ID must not echo remote value.
+    unknown = DecisionsAskResult(
+        answers=[
+            DecisionAnswer(
+                kind=DecisionAnswerKind.BOOLEAN,
+                name="SECRET_REMOTE_QID",
+                probability=0.5,
+            )
+        ],
+        latency_ms=5,
+        model="decision-v1",
+    )
+    with pytest.raises(HomeAssistantError, match="unknown question ID") as exc:
+        parse_decision_result(task, unknown, {})
+    assert "SECRET_REMOTE_QID" not in str(exc.value)
+
+    # Non-finite / out-of-range probability rejected.
+    for bad_prob in (float("nan"), float("inf"), -0.1, 1.1, True):
+        bad_res = DecisionsAskResult(
+            answers=[
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.BOOLEAN, name="flag", probability=bad_prob
+                ),
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.SCORE,
+                    name="lvl",
+                    score=0.5,
+                    probabilities=[
+                        DecisionProbability(label="0", probability=0.5),
+                        DecisionProbability(label="1", probability=0.5),
+                    ],
+                ),
+            ],
+            latency_ms=5,
+            model="decision-v1",
+        )
+        with pytest.raises(HomeAssistantError, match="invalid probability"):
+            parse_decision_result(task, bad_res, {})
+
+    # Unicode digit score label rejected cleanly (not uncaught ValueError).
+    unicode_label = DecisionsAskResult(
+        answers=[
+            DecisionAnswer(
+                kind=DecisionAnswerKind.BOOLEAN, name="flag", probability=0.5
+            ),
+            DecisionAnswer(
+                kind=DecisionAnswerKind.SCORE,
+                name="lvl",
+                score=0.5,
+                probabilities=[
+                    DecisionProbability(label="²", probability=0.5),
+                    DecisionProbability(label="1", probability=0.5),
+                ],
+            ),
+        ],
+        latency_ms=5,
+        model="decision-v1",
+    )
+    with pytest.raises(HomeAssistantError, match="invalid score level"):
+        parse_decision_result(task, unicode_label, {})
+
+
+async def test_async_evaluate_decision_enforces_local_deadline_and_suppresses_cause():
+    import asyncio
+
+    async def hanging_ask(request, *, timeout=None):
+        await asyncio.sleep(10)
+
+    runtime = _mock_runtime(ask_mock=AsyncMock(side_effect=hanging_ask), timeout=1)
+    task = ai_task.EvaluationTask(
+        name="Timeout",
+        state="ok",
+        questions={"q": {"type": "noul", "instructions": "Slow?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="timed out") as exc:
+        await asyncio.wait_for(async_evaluate_decision(runtime, task), timeout=2.5)
+    assert exc.value.__cause__ is None
+
+
+async def test_async_evaluate_decision_lazy_discovery_force_refresh_and_errors(
+    monkeypatch,
+):
+    from custom_components.github_copilot import decisions as decisions_module
+
+    reauth = AsyncMock()
+    monkeypatch.setattr(decisions_module, "async_start_reauth_flow", reauth)
+
+    task = ai_task.EvaluationTask(
+        name="Lazy",
+        state="ok",
+        questions={"q": {"type": "noul", "instructions": "Good?"}},
+    )
+
+    # 1. Lazy discovery forces refresh when decision_models is None.
+    ask_mock = AsyncMock(
+        return_value=DecisionsAskResult(
+            answers=[
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.BOOLEAN, name="q", probability=0.7
+                )
+            ],
+            latency_ms=8,
+            model="decision-v1",
+        )
+    )
+    runtime = _mock_runtime(decision_models=[], ask_mock=ask_mock)
+    runtime.decision_models = None
+
+    async def populate(*, force_refresh=False):
+        assert force_refresh is True
+        runtime.decision_models = [_decision_model()]
+        return []
+
+    runtime.async_list_models = AsyncMock(side_effect=populate)
+    res = await async_evaluate_decision(runtime, task)
+    assert res.answers["q"] == ai_task.NoulAnswer(noul=0.7)
+
+    # 2. Lazy discovery reauth error triggers reauth and suppresses cause.
+    runtime.decision_models = None
+    runtime.async_list_models = AsyncMock(
+        side_effect=ReauthenticationRequired("raw secret token")
+    )
+    with pytest.raises(HomeAssistantError, match="Reauthenticate") as exc:
+        await async_evaluate_decision(runtime, task)
+    assert exc.value.__cause__ is None
+    reauth.assert_awaited_once_with(runtime.hass, runtime.entry)
+
+    # 3. Lazy discovery quota error reports Repair and suppresses cause.
+    runtime.decision_models = None
+    runtime.async_list_models = AsyncMock(side_effect=RuntimeError("Quota exceeded"))
+    with pytest.raises(HomeAssistantError, match="quota exceeded") as exc:
+        await async_evaluate_decision(runtime, task)
+    assert exc.value.__cause__ is None
+    runtime.backend.report_quota_exceeded.assert_called_once()
+
+    # 4. RPC error suppresses raw cause.
+    runtime.decision_models = [_decision_model()]
+    runtime.client.rpc.decisions.ask = AsyncMock(
+        side_effect=RuntimeError("upstream secret payload")
+    )
+    with pytest.raises(HomeAssistantError, match="evaluation failed") as exc:
+        await async_evaluate_decision(runtime, task)
+    assert exc.value.__cause__ is None

@@ -341,17 +341,17 @@ class CopilotRuntime:
                     _LOGGER.debug(
                         "Model listing through the running client failed (%s); "
                         "using a temporary client",
-                        err,
+                        type(err).__name__,
                     )
-                    self.image_models = None
-                    self.decision_models = None
                     (
                         models,
-                        self.image_models,
-                        self.decision_models,
+                        image_models,
+                        decision_models,
                     ) = await async_probe_model_catalog(
                         token, flow_id=self.entry.entry_id, hass=self.hass
                     )
+                    self.image_models = image_models
+                    self.decision_models = decision_models
             except Exception as err:
                 if is_quota_error(err):
                     if self.backend is not None:

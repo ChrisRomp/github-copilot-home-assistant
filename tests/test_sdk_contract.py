@@ -1595,8 +1595,8 @@ def test_sdk_decision_rpc_types_and_model_list_contract():
                     "name": "action",
                     "value": "hold",
                     "probabilities": [
-                        {"label": "cool", "probability": 0.1},
-                        {"label": "hold", "probability": 0.9},
+                        {"value": "cool", "probability": 0.1},
+                        {"value": "hold", "probability": 0.9},
                     ],
                 },
                 {
@@ -1615,5 +1615,42 @@ def test_sdk_decision_rpc_types_and_model_list_contract():
     assert parsed.answers[0].kind == DecisionAnswerKind.BOOLEAN
     assert parsed.answers[1].probabilities is not None
     assert isinstance(parsed.answers[1].probabilities[0], DecisionProbability)
+
+    from homeassistant.components import ai_task
+
+    from custom_components.github_copilot.decisions import (
+        build_decision_request,
+        parse_decision_result,
+    )
+
+    ha_task = ai_task.EvaluationTask(
+        name="Climate check",
+        state={"temp": 72},
+        questions={
+            "comfortable": {"type": "noul", "instructions": "Comfortable?"},
+            "action": {
+                "type": "choice",
+                "instructions": "What to do?",
+                "criteria": {"cool": "Cool", "hold": "Hold"},
+            },
+            "urgency": {
+                "type": "score",
+                "instructions": "How urgent?",
+                "criteria": ["Low", "High"],
+            },
+        },
+    )
+    _, choice_key_maps = build_decision_request(
+        ha_task, model=None, access_token="test-token", timeout_ms=10000
+    )
+    evaluated = parse_decision_result(ha_task, parsed, choice_key_maps)
+    assert evaluated.answers["comfortable"] == ai_task.NoulAnswer(noul=0.9)
+    assert evaluated.answers["action"] == ai_task.ChoiceAnswer(
+        choice="hold", probabilities={"cool": 0.1, "hold": 0.9}
+    )
+    assert evaluated.answers["urgency"] == ai_task.ScoreAnswer(
+        score=0.2, probabilities=[0.8, 0.2]
+    )
+
     err = DecisionErrorData.from_dict({"kind": "rateLimited", "retryAfterMs": 500})
     assert err.kind == DecisionErrorKind.RATE_LIMITED

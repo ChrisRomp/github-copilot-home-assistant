@@ -1276,3 +1276,30 @@ async def test_daily_maintenance_retries_unexpected_failure_at_next_interval(
     finally:
         await runtime.async_stop()
     assert worker.cancelled()
+
+
+async def test_failed_fallback_model_probe_preserves_existing_decision_models(
+    sdk_runtime, monkeypatch
+):
+    runtime = sdk_runtime.runtime
+    runtime.credentials.async_get_access_token = AsyncMock(return_value="tok")
+    existing_decision = SimpleNamespace(id="decision-v1", is_default=True)
+    existing_image = SimpleNamespace(id="image-v1", is_default=True)
+    runtime.decision_models = [existing_decision]
+    runtime.image_models = [existing_image]
+    runtime.client = SimpleNamespace(
+        rpc=SimpleNamespace(
+            models=SimpleNamespace(
+                list=AsyncMock(side_effect=RuntimeError("running client rpc failed"))
+            )
+        )
+    )
+    monkeypatch.setattr(
+        sdk_runtime.module,
+        "async_probe_model_catalog",
+        AsyncMock(side_effect=RuntimeError("temporary client probe failed")),
+    )
+    with pytest.raises(RuntimeError, match="temporary client probe failed"):
+        await runtime.async_list_models(force_refresh=True)
+    assert runtime.decision_models == [existing_decision]
+    assert runtime.image_models == [existing_image]

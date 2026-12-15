@@ -26,7 +26,6 @@ from .const import (
     MODELS_UPDATED_SIGNAL,
     NAME,
 )
-from .decisions import async_evaluate_decision
 from .images import verified_image_runtime
 from .mcp_tools import selected_mcp_servers
 from .runtime import CopilotRuntime
@@ -251,6 +250,6 @@ class GitHubCopilotDecisionTaskEntity(ai_task.AITaskEntity):
         self, task: ai_task.EvaluationTask
     ) -> ai_task.EvaluationTaskResult:
         runtime: CopilotRuntime = self.hass.data[DOMAIN][self.entry.entry_id]
-        if runtime.client is None or not runtime.is_started:
+        if runtime.backend is None or runtime.client is None or not runtime.is_started:
             raise HomeAssistantError("GitHub Copilot is not ready.")
-        return await async_evaluate_decision(runtime, task)
+        return await runtime.backend.async_evaluate_decision(runtime, task)
