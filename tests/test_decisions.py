@@ -1,0 +1,459 @@
+"""Unit tests for Copilot decision task translation and RPC helper."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+from copilot._jsonrpc import JsonRpcError
+from copilot.rpc import (
+    DecisionAnswer,
+    DecisionAnswerKind,
+    DecisionContextKind,
+    DecisionErrorKind,
+    DecisionModelInfo,
+    DecisionModelLimits,
+    DecisionProbability,
+    DecisionQuestionKind,
+    DecisionsAskResult,
+)
+from homeassistant.components import ai_task
+from homeassistant.exceptions import HomeAssistantError
+
+from custom_components.github_copilot.auth import OAuthError, ReauthenticationRequired
+from custom_components.github_copilot.decisions import (
+    async_evaluate_decision,
+    build_decision_request,
+    parse_decision_result,
+)
+
+
+def _decision_model(
+    model_id: str = "decision-v1",
+    *,
+    max_questions: int = 32,
+    min_options: int = 2,
+    max_options: int = 16,
+    min_levels: int = 2,
+    max_levels: int = 10,
+) -> DecisionModelInfo:
+    return DecisionModelInfo(
+        id=model_id,
+        name="Decision v1",
+        is_default=True,
+        supports_refusals=True,
+        limits=DecisionModelLimits(
+            max_json_depth=8,
+            max_levels=max_levels,
+            max_options=max_options,
+            max_questions=max_questions,
+            max_request_bytes=65536,
+            min_levels=min_levels,
+            min_options=min_options,
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "expected_kind", "expected_text", "expected_value"),
+    [
+        ("Front door opened", DecisionContextKind.TEXT, "Front door opened", None),
+        ({"door": "open"}, DecisionContextKind.JSON, None, {"door": "open"}),
+        (
+            [{"entity": "binary_sensor.door", "state": "on"}],
+            DecisionContextKind.JSON,
+            None,
+            [{"entity": "binary_sensor.door", "state": "on"}],
+        ),
+        (0, DecisionContextKind.TEXT, "0", None),
+        (False, DecisionContextKind.TEXT, "false", None),
+        (42.5, DecisionContextKind.TEXT, "42.5", None),
+        (None, DecisionContextKind.TEXT, "null", None),
+        ([], DecisionContextKind.TEXT, "[]", None),
+        (["a", True], DecisionContextKind.TEXT, '["a", true]', None),
+    ],
+)
+def test_build_decision_request_maps_state_to_context(
+    state, expected_kind, expected_text, expected_value
+):
+    task = ai_task.EvaluationTask(
+        name="State test",
+        state=state,
+        questions={"q": {"type": "noul", "instructions": "Is it open?"}},
+    )
+    request, _ = build_decision_request(
+        task, model=_decision_model(), access_token="tok", timeout_ms=5000
+    )
+    assert request.context.kind is expected_kind
+    assert request.context.text == expected_text
+    assert request.context.value == expected_value
+    assert request.git_hub_token == "tok"
+    assert request.model == "decision-v1"
+
+
+def test_build_decision_request_rejects_attachments():
+    task = ai_task.EvaluationTask(
+        name="With attachment",
+        state="hi",
+        questions={"q": {"type": "noul", "instructions": "Is a person visible?"}},
+        attachments=[SimpleNamespace(media_content_id="media-source://x")],
+    )
+    with pytest.raises(
+        HomeAssistantError,
+        match="do not support file or image attachments yet",
+    ):
+        build_decision_request(
+            task, model=_decision_model(), access_token="tok", timeout_ms=5000
+        )
+
+
+def test_build_decision_request_enforces_limits():
+    model = _decision_model(max_questions=2, max_options=2, max_levels=2)
+    too_many_questions = ai_task.EvaluationTask(
+        name="Too many",
+        state="x",
+        questions={
+            f"q{i}": {"type": "noul", "instructions": "yes?"} for i in range(3)
+        },
+    )
+    with pytest.raises(HomeAssistantError, match="exceeding the model limit of 2"):
+        build_decision_request(
+            too_many_questions, model=model, access_token="tok", timeout_ms=5000
+        )
+
+    too_many_options = ai_task.EvaluationTask(
+        name="Too many options",
+        state="x",
+        questions={
+            "c": {
+                "type": "choice",
+                "instructions": "pick",
+                "criteria": {"a": "A", "b": "B", "c": "C"},
+            }
+        },
+    )
+    with pytest.raises(HomeAssistantError, match="exceeding the model limit of 2"):
+        build_decision_request(
+            too_many_options, model=model, access_token="tok", timeout_ms=5000
+        )
+
+    too_many_levels = ai_task.EvaluationTask(
+        name="Too many levels",
+        state="x",
+        questions={
+            "s": {
+                "type": "score",
+                "instructions": "rate",
+                "criteria": ["low", "med", "high"],
+            }
+        },
+    )
+    with pytest.raises(HomeAssistantError, match="exceeding the model limit of 2"):
+        build_decision_request(
+            too_many_levels, model=model, access_token="tok", timeout_ms=5000
+        )
+
+
+def test_build_and_parse_noul_choice_with_aliasing_and_score():
+    task = ai_task.EvaluationTask(
+        name="Mixed evaluation",
+        state={"temp": 72},
+        questions={
+            "occupied": {"type": "noul", "instructions": "Is someone home?"},
+            "mode": {
+                "type": "choice",
+                "instructions": "Choose mode",
+                "criteria": {
+                    "opt_0": "Literal opt_0 key stays unaliased",
+                    "Away Mode (Eco)": "Energy saving away mode",
+                    "night-mode": "Night mode",
+                },
+            },
+            "comfort": {
+                "type": "score",
+                "instructions": "Rate comfort",
+                "criteria": ["Cold", "Comfortable", "Hot"],
+            },
+        },
+    )
+    request, choice_key_maps = build_decision_request(
+        task, model=_decision_model(), access_token="tok", timeout_ms=180_000
+    )
+    assert request.timeout_ms == 30_000
+    assert [q.kind for q in request.questions] == [
+        DecisionQuestionKind.BOOLEAN,
+        DecisionQuestionKind.CHOICE,
+        DecisionQuestionKind.SCORE,
+    ]
+
+    choice_q = request.questions[1]
+    assert choice_q.options is not None
+    wire_values = [opt.value for opt in choice_q.options]
+    assert wire_values[0] == "opt_0"
+    assert wire_values[1] == "opt_1"  # avoids collision with literal "opt_0"
+    assert wire_values[2] == "night-mode"
+    assert choice_key_maps["mode"] == {
+        "opt_0": "opt_0",
+        "opt_1": "Away Mode (Eco)",
+        "night-mode": "night-mode",
+    }
+
+    score_q = request.questions[2]
+    assert score_q.levels is not None
+    assert [(lvl.label, lvl.description) for lvl in score_q.levels] == [
+        ("0", "Cold"),
+        ("1", "Comfortable"),
+        ("2", "Hot"),
+    ]
+
+    sdk_result = DecisionsAskResult(
+        answers=[
+            DecisionAnswer(
+                kind=DecisionAnswerKind.BOOLEAN, name="occupied", probability=0.82
+            ),
+            DecisionAnswer(
+                kind=DecisionAnswerKind.CHOICE,
+                name="mode",
+                value="opt_1",
+                probabilities=[
+                    DecisionProbability(value="opt_0", probability=0.1),
+                    DecisionProbability(value="opt_1", probability=0.7),
+                    DecisionProbability(value="night-mode", probability=0.2),
+                ],
+            ),
+            DecisionAnswer(
+                kind=DecisionAnswerKind.SCORE,
+                name="comfort",
+                score=1.1,
+                probabilities=[
+                    # Intentionally out of order to verify index ordering
+                    DecisionProbability(label="2", probability=0.2),
+                    DecisionProbability(label="0", probability=0.1),
+                    DecisionProbability(label="1", probability=0.7),
+                ],
+            ),
+        ],
+        latency_ms=45,
+        model="decision-v1",
+    )
+
+    parsed = parse_decision_result(task, sdk_result, choice_key_maps)
+    assert parsed.answers["occupied"] == ai_task.NoulAnswer(noul=0.82)
+    assert parsed.answers["mode"] == ai_task.ChoiceAnswer(
+        choice="Away Mode (Eco)",
+        probabilities={"opt_0": 0.1, "Away Mode (Eco)": 0.7, "night-mode": 0.2},
+    )
+    assert parsed.answers["comfort"] == ai_task.ScoreAnswer(
+        score=1.1, probabilities=[0.1, 0.7, 0.2]
+    )
+
+
+def test_parse_decision_result_rejects_refused_missing_unknown_duplicate():
+    task = ai_task.EvaluationTask(
+        name="Errors",
+        state="x",
+        questions={"q1": {"type": "noul", "instructions": "yes?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="refused.*q1"):
+        parse_decision_result(
+            task,
+            DecisionsAskResult(
+                answers=[DecisionAnswer(kind=DecisionAnswerKind.REFUSED, name="q1")],
+                latency_ms=10,
+                model="decision-v1",
+            ),
+            {},
+        )
+
+    with pytest.raises(HomeAssistantError, match="unknown question ID"):
+        parse_decision_result(
+            task,
+            DecisionsAskResult(
+                answers=[
+                    DecisionAnswer(
+                        kind=DecisionAnswerKind.BOOLEAN, name="other", probability=0.5
+                    )
+                ],
+                latency_ms=10,
+                model="decision-v1",
+            ),
+            {},
+        )
+
+    with pytest.raises(HomeAssistantError, match="duplicate answers"):
+        parse_decision_result(
+            task,
+            DecisionsAskResult(
+                answers=[
+                    DecisionAnswer(
+                        kind=DecisionAnswerKind.BOOLEAN, name="q1", probability=0.5
+                    ),
+                    DecisionAnswer(
+                        kind=DecisionAnswerKind.BOOLEAN, name="q1", probability=0.5
+                    ),
+                ],
+                latency_ms=10,
+                model="decision-v1",
+            ),
+            {},
+        )
+
+    with pytest.raises(HomeAssistantError, match="omitted answers.*q1"):
+        parse_decision_result(
+            task,
+            DecisionsAskResult(answers=[], latency_ms=10, model="decision-v1"),
+            {},
+        )
+
+
+def _mock_runtime(
+    *,
+    ask_mock: AsyncMock | None = None,
+    decision_models: list[DecisionModelInfo] | None = None,
+    timeout: int = 180,
+) -> SimpleNamespace:
+    model_list = [_decision_model()] if decision_models is None else decision_models
+    runtime = SimpleNamespace(
+        hass=SimpleNamespace(data={}),
+        entry=SimpleNamespace(entry_id="entry-1", options={"ai_task_timeout": timeout}),
+        is_started=True,
+        decision_models=model_list,
+        credentials=SimpleNamespace(
+            async_get_access_token=AsyncMock(return_value="secret-token")
+        ),
+        backend=SimpleNamespace(
+            report_quota_exceeded=Mock(),
+            _clear_quota_issue=Mock(),
+        ),
+        client=SimpleNamespace(
+            rpc=SimpleNamespace(
+                decisions=SimpleNamespace(ask=ask_mock or AsyncMock())
+            )
+        ),
+        async_list_models=AsyncMock(),
+    )
+    runtime.decision_model = lambda preferred_id=None: (
+        next((m for m in runtime.decision_models or [] if m.id == preferred_id), None)
+        or next((m for m in runtime.decision_models or [] if m.is_default), None)
+        or ((runtime.decision_models or [None])[0])
+    )
+    return runtime
+
+
+async def test_async_evaluate_decision_clamps_timeout_and_clears_quota():
+    ask_mock = AsyncMock(
+        return_value=DecisionsAskResult(
+            answers=[
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.BOOLEAN, name="q", probability=0.9
+                )
+            ],
+            latency_ms=12,
+            model="decision-v1",
+        )
+    )
+    runtime = _mock_runtime(ask_mock=ask_mock, timeout=180)
+    task = ai_task.EvaluationTask(
+        name="Check",
+        state="ok",
+        questions={"q": {"type": "noul", "instructions": "Good?"}},
+    )
+    result = await async_evaluate_decision(runtime, task)
+    assert result.answers["q"] == ai_task.NoulAnswer(noul=0.9)
+    called_request = ask_mock.await_args.args[0]
+    assert called_request.timeout_ms == 30_000
+    assert ask_mock.await_args.kwargs["timeout"] == 35.0
+    runtime.backend._clear_quota_issue.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_match"),
+    [
+        (DecisionErrorKind.RATE_LIMITED, "rate limited"),
+        (DecisionErrorKind.TOO_LARGE, "too large"),
+        (DecisionErrorKind.INVALID_REQUEST, "invalid"),
+        (DecisionErrorKind.TIMEOUT, "timed out"),
+        (DecisionErrorKind.NOT_ENABLED, "not enabled"),
+        (DecisionErrorKind.NO_MODEL, "No GitHub Copilot decision model"),
+        (DecisionErrorKind.OVERLOADED, "overloaded"),
+        (DecisionErrorKind.UNAVAILABLE, "unavailable"),
+        (DecisionErrorKind.UPSTREAM_PROTOCOL, "invalid decision response"),
+    ],
+)
+async def test_async_evaluate_decision_maps_decision_error_kinds(kind, expected_match):
+    ask_mock = AsyncMock(
+        side_effect=JsonRpcError(
+            -32000, "secret-token leaked details", data={"kind": kind.value}
+        )
+    )
+    runtime = _mock_runtime(ask_mock=ask_mock)
+    task = ai_task.EvaluationTask(
+        name="Err",
+        state="ok",
+        questions={"q": {"type": "noul", "instructions": "Good?"}},
+    )
+    with pytest.raises(HomeAssistantError, match=expected_match) as exc:
+        await async_evaluate_decision(runtime, task)
+    assert "secret-token" not in str(exc.value)
+
+
+async def test_async_evaluate_decision_triggers_reauth_on_unauthenticated(monkeypatch):
+    from custom_components.github_copilot import decisions as decisions_module
+
+    reauth = AsyncMock()
+    monkeypatch.setattr(decisions_module, "async_start_reauth_flow", reauth)
+    ask_mock = AsyncMock(
+        side_effect=JsonRpcError(
+            -32000,
+            "Bad credentials",
+            data={"kind": DecisionErrorKind.UNAUTHENTICATED.value},
+        )
+    )
+    runtime = _mock_runtime(ask_mock=ask_mock)
+    task = ai_task.EvaluationTask(
+        name="Auth",
+        state="ok",
+        questions={"q": {"type": "noul", "instructions": "Good?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="Reauthenticate"):
+        await async_evaluate_decision(runtime, task)
+    reauth.assert_awaited_once_with(runtime.hass, runtime.entry)
+
+
+async def test_async_evaluate_decision_reports_quota_error():
+    ask_mock = AsyncMock(side_effect=RuntimeError("Quota exceeded"))
+    runtime = _mock_runtime(ask_mock=ask_mock)
+    task = ai_task.EvaluationTask(
+        name="Quota",
+        state="ok",
+        questions={"q": {"type": "noul", "instructions": "Good?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="quota exceeded"):
+        await async_evaluate_decision(runtime, task)
+    runtime.backend.report_quota_exceeded.assert_called_once()
+
+
+async def test_async_evaluate_decision_handles_credential_errors(monkeypatch):
+    from custom_components.github_copilot import decisions as decisions_module
+
+    reauth = AsyncMock()
+    monkeypatch.setattr(decisions_module, "async_start_reauth_flow", reauth)
+    runtime = _mock_runtime()
+    runtime.credentials.async_get_access_token = AsyncMock(
+        side_effect=ReauthenticationRequired("expired")
+    )
+    task = ai_task.EvaluationTask(
+        name="Creds",
+        state="ok",
+        questions={"q": {"type": "noul", "instructions": "Good?"}},
+    )
+    with pytest.raises(HomeAssistantError, match="expired"):
+        await async_evaluate_decision(runtime, task)
+    reauth.assert_awaited_once()
+
+    runtime.credentials.async_get_access_token = AsyncMock(
+        side_effect=OAuthError("network")
+    )
+    with pytest.raises(HomeAssistantError, match="refresh"):
+        await async_evaluate_decision(runtime, task)
