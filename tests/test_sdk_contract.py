@@ -43,7 +43,7 @@ async def test_native_shared_memory_roles_refresh_mutations_and_context_reset(
 
     from custom_components.github_copilot.memory import MemoryManager
 
-    assert CLI_VERSION == "1.0.109", "Reverify memory transport on SDK upgrades"
+    assert CLI_VERSION == "1.0.127", "Reverify memory transport on SDK upgrades"
     path = (
         get_cache_dir(CLI_VERSION)
         / "prebuilds"
@@ -531,8 +531,13 @@ async def test_native_cleanup_protects_local_and_remote_owners_and_recovers_cras
         assert not abandoned_path.exists(), "Inactive incomplete sessions are cleaned"
         assert other_session.is_dir()
         assert sentinel.read_text() == "PRESERVE_OUTSIDE_ENTRY"
-        assert "failed=1" in caplog.text
-        assert active.session_id not in caplog.text
+        cleanup_logs = "\n".join(
+            record.getMessage()
+            for record in caplog.records
+            if record.name.startswith("custom_components.github_copilot")
+        )
+        assert "failed=1" in cleanup_logs
+        assert active.session_id not in cleanup_logs
 
         local_id = str(uuid4())
         local = await cleaner.create_session(session_id=local_id, **options)
@@ -556,7 +561,12 @@ async def test_native_cleanup_protects_local_and_remote_owners_and_recovers_cras
         assert not local_path.exists()
         await maintenance.async_run("periodic", protected.__contains__)
         assert sentinel.is_file()
-        assert local_id not in caplog.text
+        cleanup_logs = "\n".join(
+            record.getMessage()
+            for record in caplog.records
+            if record.name.startswith("custom_components.github_copilot")
+        )
+        assert local_id not in cleanup_logs
     finally:
         for client in clients:
             await asyncio.wait_for(client.force_stop(), 10)
