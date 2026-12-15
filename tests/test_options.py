@@ -687,3 +687,32 @@ async def test_spook_option_needs_spook_and_is_recorded_for_its_repair(
     assert "enable_spook_api" not in result["data"]
     assert "spook" not in result["data"][CONF_LLM_HASS_API]
     assert "mcp_satellites" not in result["data"]
+
+
+async def test_options_decision_model_picker_preserves_and_falls_back(options_setup):
+    setup = options_setup
+    # Omitted when no decision models are available
+    form = await setup.flow.async_step_init()
+    assert "decision_model" not in _field_names(form)
+
+    # Shown when decision models exist, defaulting to is_default=True
+    setup.runtime.decision_models = [
+        SimpleNamespace(id="decision-a", name="Decision A", is_default=False),
+        SimpleNamespace(id="decision-b", name="Decision B", is_default=True),
+    ]
+    form = await setup.flow.async_step_init()
+    assert "decision_model" in _field_names(form)
+    submitted = form["data_schema"]({CONF_MODEL: "gpt-6-sol"})
+    assert submitted["decision_model"] == "decision-b"
+
+    # Preserves selected decision model
+    result = await setup.flow.async_step_init(
+        {**submitted, "decision_model": "decision-a"}
+    )
+    assert result["data"]["decision_model"] == "decision-a"
+
+    # Falls back cleanly to current default if saved model disappears
+    setup.entry.options["decision_model"] = "removed-decision"
+    form = await setup.flow.async_step_init()
+    submitted = form["data_schema"]({CONF_MODEL: "gpt-6-sol"})
+    assert submitted["decision_model"] == "decision-b"

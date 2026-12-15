@@ -63,6 +63,7 @@ async def test_diagnostics_platform_returns_only_safe_status(state, monkeypatch)
         "image_host_budget_verified": True,
         "native_image_model": None,
         "native_image_model_availability": None,
+        "decision_model": None,
         "native_decision_model": None,
         "device_control_enabled": True,
         "home_assistant_api_enabled": False,
@@ -98,6 +99,7 @@ async def test_diagnostics_handles_missing_optional_entry_values(monkeypatch):
         "image_host_budget_verified": True,
         "native_image_model": None,
         "native_image_model_availability": None,
+        "decision_model": None,
         "native_decision_model": None,
         "device_control_enabled": False,
         "home_assistant_api_enabled": False,
@@ -107,3 +109,31 @@ async def test_diagnostics_handles_missing_optional_entry_values(monkeypatch):
         "shared_memory_enabled": False,
         "shared_memory_count": None,
     }
+
+
+async def test_diagnostics_reports_configured_and_resolved_decision_model(monkeypatch):
+    monkeypatch.setattr(llm, "async_get_apis", lambda hass: [], raising=False)
+    diagnostics = importlib.import_module(
+        "custom_components.github_copilot.diagnostics"
+    )
+    entry = SimpleNamespace(
+        entry_id="entry",
+        data={"auth_method": "pat"},
+        options={"model": "selected-model", "decision_model": "decision-fast"},
+        runtime_data=SimpleNamespace(
+            client=object(),
+            backend=None,
+            is_started=True,
+            image_model=lambda: None,
+            image_model_availability=lambda: None,
+            decision_model=lambda preferred_id=None: SimpleNamespace(
+                id=preferred_id or "decision-default"
+            ),
+        ),
+    )
+    payload = await diagnostics.async_get_config_entry_diagnostics(
+        SimpleNamespace(data={DOMAIN: {"entry": entry.runtime_data}}),
+        entry,
+    )
+    assert payload["decision_model"] == "decision-fast"
+    assert payload["native_decision_model"] == "decision-fast"

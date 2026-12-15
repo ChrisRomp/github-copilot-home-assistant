@@ -33,6 +33,7 @@
         "data": {
           "model": "Conversation model",
           "ai_task_model": "AI Task model",
+          "decision_model": "Decision model",
           "ai_task_timeout": "AI Task timeout (seconds)",
           "enable_device_control": "Allow control of Assist-exposed devices",
           "enable_home_assistant_api": "Allow Home Assistant administrator tools",
@@ -49,6 +50,7 @@
         "data_description": {
           "prompt": "Trusted conversation instructions, used literally without template expansion. AI Tasks use their own action instructions.",
           "ai_task_model": "Initially uses the conversation model, then remains independently configurable.",
+          "decision_model": "Model used by the GitHub Copilot Decisions AI Task entity for structured evaluations.",
           "ai_task_timeout": "Applies to AI Tasks only. Assist keeps its 60-second timeout.",
           "enable_device_control": "Allows both conversations and AI Tasks to use Assist-exposed tools.",
           "allow_all_satellites": "Allows future registered Assist satellites too. This grants endpoint access, not speaker identity: software satellites may be used remotely or by automations. Only currently Assist-exposed entities are eligible. Recent state can be read even when device control is disabled.",
@@ -95,6 +97,7 @@
         "data": {
           "model": "Conversation model",
           "ai_task_model": "AI Task model",
+          "decision_model": "Decision model",
           "ai_task_timeout": "AI Task timeout (seconds)",
           "enable_device_control": "Allow control of Assist-exposed devices",
           "enable_home_assistant_api": "Allow Home Assistant administrator tools",
@@ -111,6 +114,7 @@
         "data_description": {
           "prompt": "Trusted conversation instructions, used literally without template expansion. AI Tasks use their own action instructions.",
           "ai_task_model": "Initially uses the conversation model, then remains independently configurable.",
+          "decision_model": "Model used by the GitHub Copilot Decisions AI Task entity for structured evaluations.",
           "ai_task_timeout": "Applies to AI Tasks only. Assist keeps its 60-second timeout.",
           "enable_device_control": "Allows both conversations and AI Tasks to use Assist-exposed tools.",
           "allow_all_satellites": "Allows future registered Assist satellites too. This grants endpoint access, not speaker identity: software satellites may be used remotely or by automations. Only currently Assist-exposed entities are eligible. Recent state can be read even when device control is disabled.",

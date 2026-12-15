@@ -457,3 +457,36 @@ async def test_async_evaluate_decision_handles_credential_errors(monkeypatch):
     )
     with pytest.raises(HomeAssistantError, match="refresh"):
         await async_evaluate_decision(runtime, task)
+
+
+async def test_async_evaluate_decision_passes_configured_decision_model():
+    ask_mock = AsyncMock(
+        return_value=DecisionsAskResult(
+            answers=[
+                DecisionAnswer(
+                    kind=DecisionAnswerKind.BOOLEAN,
+                    name="q",
+                    probability=0.9,
+                )
+            ],
+            latency_ms=10,
+            model="decision-fast",
+        )
+    )
+    runtime = _mock_runtime(
+        decision_models=[
+            _decision_model(model_id="decision-default"),
+            _decision_model(model_id="decision-fast"),
+        ],
+        ask_mock=ask_mock,
+    )
+    runtime.entry.options["decision_model"] = "decision-fast"
+    task = ai_task.EvaluationTask(
+        name="Preferred model",
+        state="ok",
+        questions={"q": {"type": "noul", "instructions": "Good?"}},
+    )
+    result = await async_evaluate_decision(runtime, task)
+    request = ask_mock.call_args.args[0]
+    assert request.model == "decision-fast"
+    assert result.answers["q"] == ai_task.NoulAnswer(noul=0.9)

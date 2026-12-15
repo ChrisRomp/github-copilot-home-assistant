@@ -26,7 +26,11 @@ from homeassistant.exceptions import HomeAssistantError
 
 from .api_errors import is_authentication_error, is_quota_error
 from .auth import OAuthError, ReauthenticationRequired, async_start_reauth_flow
-from .const import CONF_AI_TASK_TIMEOUT, DEFAULT_AI_TASK_TIMEOUT
+from .const import (
+    CONF_AI_TASK_TIMEOUT,
+    CONF_DECISION_MODEL,
+    DEFAULT_AI_TASK_TIMEOUT,
+)
 
 if TYPE_CHECKING:
     from .runtime import CopilotRuntime
@@ -391,7 +395,7 @@ async def async_evaluate_decision(
                 "Could not load GitHub Copilot decision models."
             ) from err
 
-    model = runtime.decision_model()
+    model = runtime.decision_model(runtime.entry.options.get(CONF_DECISION_MODEL))
     if model is None:
         raise HomeAssistantError(
             "No GitHub Copilot decision model is available for this account."
