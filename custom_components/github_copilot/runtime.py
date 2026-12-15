@@ -68,6 +68,7 @@ class CopilotRuntime:
         self.is_started = False
         self._models: list[Any] | None = None
         self.image_models: list[Any] | None = None
+        self.decision_models: list[Any] | None = None
         self._models_fetched_at = 0.0
         self._models_lock = asyncio.Lock()
         self._stop_lock = asyncio.Lock()
@@ -132,6 +133,7 @@ class CopilotRuntime:
             if self._session_cleanup is not None:
                 self._session_cleanup.stop()
             self.image_models = None
+            self.decision_models = None
             async_dispatcher_send(
                 self.hass, f"{MODELS_UPDATED_SIGNAL}_{self.entry.entry_id}"
             )
@@ -339,12 +341,17 @@ class CopilotRuntime:
                     _LOGGER.debug(
                         "Model listing through the running client failed (%s); "
                         "using a temporary client",
-                        err,
+                        type(err).__name__,
                     )
-                    self.image_models = None
-                    models, self.image_models = await async_probe_model_catalog(
+                    (
+                        models,
+                        image_models,
+                        decision_models,
+                    ) = await async_probe_model_catalog(
                         token, flow_id=self.entry.entry_id, hass=self.hass
                     )
+                    self.image_models = image_models
+                    self.decision_models = decision_models
             except Exception as err:
                 if is_quota_error(err):
                     if self.backend is not None:
@@ -396,23 +403,46 @@ class CopilotRuntime:
                 return model
         return None
 
+    def decision_model(self, preferred_id: str | None = None) -> Any | None:
+        """Return the preferred or default account-authorized decision model."""
+        models = self.decision_models or []
+        if not models:
+            return None
+        if preferred_id:
+            for model in models:
+                if model.id == preferred_id:
+                    return model
+        for model in models:
+            if getattr(model, "is_default", False):
+                return model
+        return models[0]
+
     async def _async_list_models_rpc(self, token: str) -> list[Any]:
         """List models with an explicit token on the already running client."""
         if self.client is None:
             raise RuntimeError("The Copilot runtime is not started.")
-        models, self.image_models = await _async_list_model_catalog(self.client, token)
+        (
+            models,
+            self.image_models,
+            self.decision_models,
+        ) = await _async_list_model_catalog(self.client, token)
         return models
 
 
 async def _async_list_model_catalog(
     client: Any, access_token: str
-) -> tuple[list[Any], list[Any] | None]:
-    """Keep chat and image capabilities from the same authenticated discovery."""
+) -> tuple[list[Any], list[Any] | None, list[Any] | None]:
+    """Keep chat, image, and decision capabilities from the same discovery."""
     from copilot.rpc import ModelsListRequest
 
     result = await client.rpc.models.list(ModelsListRequest(git_hub_token=access_token))
     images = getattr(result, "image_models", None)
-    return list(result.models), list(images) if images is not None else None
+    decisions = getattr(result, "decision_models", None)
+    return (
+        list(result.models),
+        list(images) if images is not None else None,
+        list(decisions) if decisions is not None else None,
+    )
 
 
 class _ModelProbeCleanup:
@@ -498,7 +528,7 @@ async def async_probe_models(
     access_token: str, *, flow_id: str, hass: HomeAssistant
 ) -> list[Any]:
     """Return chat models for configuration flows."""
-    models, _ = await async_probe_model_catalog(
+    models, _, _ = await async_probe_model_catalog(
         access_token, flow_id=flow_id, hass=hass
     )
     return models
@@ -506,8 +536,8 @@ async def async_probe_models(
 
 async def async_probe_model_catalog(
     access_token: str, *, flow_id: str, hass: HomeAssistant
-) -> tuple[list[Any], list[Any] | None]:
-    """Start an isolated client and discover authorized chat and image models."""
+) -> tuple[list[Any], list[Any] | None, list[Any] | None]:
+    """Start an isolated client and discover chat, image, and decision models."""
     from copilot import CopilotClient
     from copilot.client import RuntimeConnection
 

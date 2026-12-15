@@ -8,6 +8,12 @@ from typing import Any
 
 from copilot.session_events import SessionErrorData
 
+QUOTA_EXCEEDED_ERROR = (
+    "GitHub Copilot quota exceeded. Check your AI Credits usage and limits "
+    "in GitHub, or contact your organization administrator. See Settings > "
+    "Repairs for details."
+)
+
 _QUOTA_CODES = {
     "quota",
     "quota_exceeded",

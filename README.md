@@ -6,8 +6,9 @@ Use GitHub Copilot as your Home Assistant Assist conversation agent, with
 streamed replies, follow-up conversations, and optional control of exposed
 devices.
 
-The integration also provides an AI Task entity for text, structured data, camera
-analysis, and native image generation when available to your account. See
+The integration also provides AI Task entities for text, structured data, camera
+analysis, native image generation, and structured Decisions evaluations
+(`ai_task.evaluate`) when available to your account. See
 [AI Tasks](docs/usage.md#ai-tasks).
 
 [![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ChrisRomp&repository=github-copilot-home-assistant&category=integration)
@@ -52,7 +53,8 @@ For a step-by-step walkthrough with screenshots, see the
    **GitHub Copilot**.
 2. Sign in with GitHub (recommended). Alternatively, use a fine-grained PAT
    with the **Copilot Requests** account permission. Classic PATs are not supported.
-3. Choose a **Conversation model** and, optionally, a different **AI Task model**.
+3. Choose a **Conversation model** and, optionally, a different **AI Task model**
+   (and **Decision model** when decision models are available to your account).
    The task timeout defaults to 180 seconds. You can also enable
    **Allow control of Assist-exposed devices**, optionally enable administrator
    tools, and provide conversation-only

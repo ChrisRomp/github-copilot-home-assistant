@@ -770,3 +770,24 @@ resource behavior must be rechecked. Generation also requires the account's
 available default image model. Reference-image editing is not enabled. Never
 use blanket permission approval, another runtime profile, or unrelated built-ins
 to force capabilities to appear.
+
+## Decision models
+
+Copilot decision models (`models.list` -> `decisionModels`) are exposed through
+a separate `GitHubCopilotDecisionTaskEntity` (`<entry_id>_ai_task_decisions`)
+in `ai_task.py` rather than on the main `GitHubCopilotAITaskEntity`. Keeping
+them separate lets the Decisions entity advertise only
+`AITaskEntityFeature.EVALUATE` (without `SUPPORT_ATTACHMENTS`) when
+`runtime.decision_model()` is available, while the main AI Task entity keeps
+`GENERATE_DATA`, `SUPPORT_ATTACHMENTS`, and conditional `GENERATE_IMAGE`.
+
+`decisions.py` translates Home Assistant `EvaluationTask` inputs (`noul`,
+`choice`, and `score` questions plus text/JSON `state`) to SDK
+`DecisionsAskRequest` calls on `client.rpc.decisions.ask`, enforces model
+limits, enforces a local deadline clamped to `[250, 30000]` ms across model
+discovery, credential refresh, and the RPC, deterministically aliases
+non-conforming `choice` criteria keys
+and reverses them on `ChoiceAnswer`, defensively rejects attachments, and maps
+refusals and `DecisionErrorData` failures to sanitized `HomeAssistantError`
+messages while triggering reauth or quota repairs consistently with
+`backend.py`.

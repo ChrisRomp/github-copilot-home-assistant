@@ -34,10 +34,10 @@ def flow_setup(ha_boundary, monkeypatch):
         }
     )
     identity = AsyncMock(return_value="123")
-    probe = AsyncMock(return_value=[SimpleNamespace(id="gpt-6-luna")])
+    probe = AsyncMock(return_value=([SimpleNamespace(id="gpt-6-luna")], None, None))
     monkeypatch.setattr(module, "request_device_code", device)
     monkeypatch.setattr(module, "async_get_account_id", identity)
-    monkeypatch.setattr(module, "async_probe_models", probe)
+    monkeypatch.setattr(module, "async_probe_model_catalog", probe)
     return SimpleNamespace(
         module=module, flow=flow, device=device, identity=identity, probe=probe
     )
@@ -110,9 +110,11 @@ async def test_initial_conversation_options_are_saved(
     flow_setup, monkeypatch, auth_method, device_control_enabled, prompt
 ):
     setup = flow_setup
-    setup.probe.return_value = [
-        SimpleNamespace(id="gpt-6-luna", billing=SimpleNamespace(multiplier=0.5))
-    ]
+    setup.probe.return_value = (
+        [SimpleNamespace(id="gpt-6-luna", billing=SimpleNamespace(multiplier=0.5))],
+        None,
+        None,
+    )
     if auth_method == "oauth":
         monkeypatch.setattr(
             setup.module,
@@ -306,7 +308,7 @@ async def test_late_validation_cannot_create_entry_after_abort(flow_setup):
     async def probe(*args, **kwargs):
         entered.set()
         await finish.wait()
-        return [SimpleNamespace(id="gpt-6-luna")]
+        return [SimpleNamespace(id="gpt-6-luna")], None, None
 
     setup.probe.side_effect = probe
     task = asyncio.create_task(setup.flow.async_step_pat({"token": "github_pat_test"}))
@@ -459,7 +461,7 @@ async def test_rejected_pat_discovery_starts_account_bound_reauth(
             )
         }
     else:
-        monkeypatch.setattr(setup.module, "async_probe_models", discovery)
+        monkeypatch.setattr(setup.module, "async_probe_model_catalog", discovery)
     assert await flow.async_step_init() == {
         "type": "abort",
         "reason": "reauth_required",
@@ -509,3 +511,31 @@ async def test_setup_rejects_mcp_entry_replaced_while_form_is_open(
     )
     assert created["options"]["mcp_server_entries"] == {"mcp-notes": "entry-new"}
     assert "mcp_write_servers" not in created["options"]
+
+
+async def test_setup_shows_decision_model_picker_only_when_available(flow_setup):
+    setup = flow_setup
+    form = await setup.flow.async_step_pat({"token": "github_pat_test"})
+    field_names = [key.schema for key in form["data_schema"].schema]
+    assert "decision_model" not in field_names
+
+    setup.probe.return_value = (
+        [SimpleNamespace(id="gpt-6-luna")],
+        None,
+        [
+            SimpleNamespace(id="decision-fast", name="Decision Fast", is_default=False),
+            SimpleNamespace(
+                id="decision-default", name="Decision Default", is_default=True
+            ),
+        ],
+    )
+    form_with_decisions = await setup.flow.async_step_pat({"token": "github_pat_test"})
+    field_names = [key.schema for key in form_with_decisions["data_schema"].schema]
+    assert "decision_model" in field_names
+    assert field_names.index("decision_model") == field_names.index("ai_task_model") + 1
+    submitted = form_with_decisions["data_schema"]({"model": "gpt-6-luna"})
+    assert submitted["decision_model"] == "decision-default"
+    created = await setup.flow.async_step_model(
+        {**submitted, "decision_model": "decision-fast"}
+    )
+    assert created["options"]["decision_model"] == "decision-fast"

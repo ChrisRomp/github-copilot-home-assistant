@@ -47,6 +47,7 @@ from .const import (
     CONF_ALLOW_ALL_SATELLITES,
     CONF_ALLOWED_SATELLITES,
     CONF_AUTH_METHOD,
+    CONF_DECISION_MODEL,
     CONF_ENABLE_DEVICE_CONTROL,
     CONF_ENABLE_HOME_ASSISTANT_API,
     CONF_ENABLE_SHARED_MEMORY,
@@ -82,7 +83,7 @@ from .models import (
     model_multiplier,
     selectable_models,
 )
-from .runtime import async_probe_models
+from .runtime import async_probe_model_catalog
 from .spook_tools import registered_spook_api
 
 _LOGGER = logging.getLogger(__name__)
@@ -105,6 +106,7 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
         self._device: dict[str, Any] | None = None
         self._credentials: dict[str, Any] = {}
         self._models: list[Any] = []
+        self._decision_models: list[Any] = []
         self._reauth_entry: ConfigEntry | None = None
         self._oauth_task: asyncio.Task[dict[str, Any]] | None = None
         self._oauth_lock = asyncio.Lock()
@@ -254,6 +256,8 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
                     self.hass, user_input.get(CONF_ALLOWED_SATELLITES, [])
                 ),
             }
+            if CONF_DECISION_MODEL in user_input:
+                options[CONF_DECISION_MODEL] = user_input[CONF_DECISION_MODEL]
             if CONF_ENABLE_HOME_ASSISTANT_API in user_input:
                 options[CONF_ENABLE_HOME_ASSISTANT_API] = user_input[
                     CONF_ENABLE_HOME_ASSISTANT_API
@@ -268,9 +272,14 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
                 options=options,
             )
 
+        initial_values: dict[str, Any] = {}
+        if self._decision_models:
+            initial_values[CONF_DECISION_MODEL] = _default_decision_model_id(
+                self._decision_models
+            )
         return self.async_show_form(
             step_id="model",
-            data_schema=self._form_schema({}),
+            data_schema=self._form_schema(initial_values),
             description_placeholders=SPOOK_PLACEHOLDERS,
         )
 
@@ -303,13 +312,13 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
             ):
                 return self.async_abort(reason="account_mismatch")
             self._credentials[CONF_ACCOUNT_ID] = account_id
-            self._models = selectable_models(
-                await async_probe_models(
-                    self._credentials[CONF_ACCESS_TOKEN],
-                    flow_id=uuid.uuid4().hex,
-                    hass=self.hass,
-                )
+            models, _, decision_models = await async_probe_model_catalog(
+                self._credentials[CONF_ACCESS_TOKEN],
+                flow_id=uuid.uuid4().hex,
+                hass=self.hass,
             )
+            self._models = selectable_models(models)
+            self._decision_models = list(decision_models or [])
         except (OAuthError, ReauthenticationRequired):
             return self.async_abort(reason="cannot_connect")
         except (OSError, RuntimeError) as err:
@@ -338,7 +347,12 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
     def _form_schema(self, values: Mapping[str, Any]) -> vol.Schema:
         """Build the form and remember the MCP entries it represents."""
         self._mcp_form_entries = _mcp_form_entries(self.hass, values)
-        return _options_schema(self._model_options(), values, self.hass)
+        return _options_schema(
+            self._model_options(),
+            values,
+            self.hass,
+            decision_model_options=_decision_model_options(self._decision_models),
+        )
 
     def _redisplay_schema(self, user_input: Mapping[str, Any]) -> vol.Schema:
         """Show submitted values again, judged against the form's own entries."""
@@ -383,6 +397,7 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
     def __init__(self, config_entry: ConfigEntry) -> None:
         self._entry = config_entry
         self._models: list[Any] = []
+        self._decision_models: list[Any] = []
         self._mcp_form_entries: dict[str, str] = {}
 
     async def async_step_init(
@@ -404,6 +419,10 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
                 CONF_AI_TASK_MODEL,
                 self._entry.options.get(CONF_AI_TASK_MODEL, options[CONF_MODEL]),
             )
+            if not self._decision_models and CONF_DECISION_MODEL in self._entry.options:
+                options.setdefault(
+                    CONF_DECISION_MODEL, self._entry.options[CONF_DECISION_MODEL]
+                )
             options.setdefault(CONF_AI_TASK_TIMEOUT, DEFAULT_AI_TASK_TIMEOUT)
             options.setdefault(CONF_ENABLE_SHARED_MEMORY, False)
             if not options.get(CONF_ENABLE_SPOOK_API):
@@ -444,7 +463,9 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
             return self.async_create_entry(title="", data=options)
 
         try:
-            self._models = selectable_models(await self._async_list_models())
+            models, decision_models = await self._async_list_model_catalog()
+            self._models = selectable_models(models)
+            self._decision_models = list(decision_models)
         except ReauthenticationRequired:
             await async_start_reauth_flow(self.hass, self._entry)
             return self.async_abort(reason="reauth_required")
@@ -500,33 +521,52 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
             task_default = task_default or model_ids[0]
             errors[CONF_AI_TASK_MODEL] = "task_model_unavailable"
 
+        form_values = {
+            **self._entry.options,
+            CONF_MODEL: default_model,
+            CONF_AI_TASK_MODEL: task_default,
+        }
+        if self._decision_models:
+            decision_ids = [model.id for model in self._decision_models]
+            saved_decision = self._entry.options.get(CONF_DECISION_MODEL)
+            form_values[CONF_DECISION_MODEL] = (
+                saved_decision
+                if saved_decision in decision_ids
+                else _default_decision_model_id(self._decision_models)
+            )
+        else:
+            form_values.pop(CONF_DECISION_MODEL, None)
+
         return self.async_show_form(
             step_id="init",
             errors=errors,
             description_placeholders={**SPOOK_PLACEHOLDERS, **placeholders},
-            data_schema=self._form_schema(
-                {
-                    **self._entry.options,
-                    CONF_MODEL: default_model,
-                    CONF_AI_TASK_MODEL: task_default,
-                }
-            ),
+            data_schema=self._form_schema(form_values),
         )
 
-    async def _async_list_models(self) -> list[Any]:
-        """Refresh models through the loaded runtime, or a temporary client."""
+    async def _async_list_model_catalog(self) -> tuple[list[Any], list[Any]]:
+        """Refresh chat and decision models through runtime or a temporary client."""
         runtime = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
         if runtime is not None and runtime.is_started:
-            return await runtime.async_list_models(force_refresh=True)
+            models = await runtime.async_list_models(force_refresh=True)
+            return models, list(getattr(runtime, "decision_models", None) or [])
         token = await CredentialStore(
             self.hass, self._entry, OAUTH_CLIENT_ID
         ).async_get_access_token()
-        return await async_probe_models(token, flow_id=uuid.uuid4().hex, hass=self.hass)
+        models, _, decision_models = await async_probe_model_catalog(
+            token, flow_id=uuid.uuid4().hex, hass=self.hass
+        )
+        return models, list(decision_models or [])
 
     def _form_schema(self, values: Mapping[str, Any]) -> vol.Schema:
         """Build the form and remember the MCP entries it represents."""
         self._mcp_form_entries = _mcp_form_entries(self.hass, values)
-        return _options_schema(self._model_options(), values, self.hass)
+        return _options_schema(
+            self._model_options(),
+            values,
+            self.hass,
+            decision_model_options=_decision_model_options(self._decision_models),
+        )
 
     def _redisplay_schema(self, user_input: Mapping[str, Any]) -> vol.Schema:
         """Show submitted values again, judged against the form's own entries."""
@@ -546,6 +586,8 @@ def _options_schema(
     model_options: list[SelectOptionDict],
     options: Mapping[str, Any],
     hass: Any,
+    *,
+    decision_model_options: list[SelectOptionDict] | None = None,
 ) -> vol.Schema:
     """Build the conversation settings form for setup and later changes."""
     selected_satellites = selected_satellite_entity_ids(
@@ -556,7 +598,7 @@ def _options_schema(
         if selected_satellites
         else {"default": []}
     )
-    fields = {
+    fields: dict[Any, Any] = {
         vol.Required(
             CONF_MODEL, default=options.get(CONF_MODEL, vol.UNDEFINED)
         ): SelectSelector(
@@ -572,31 +614,50 @@ def _options_schema(
         ): SelectSelector(
             SelectSelectorConfig(options=model_options, custom_value=False)
         ),
-        vol.Required(
-            CONF_AI_TASK_TIMEOUT,
-            default=options.get(CONF_AI_TASK_TIMEOUT, DEFAULT_AI_TASK_TIMEOUT),
-        ): vol.All(vol.Coerce(int), vol.Range(min=1)),
-        vol.Required(
-            CONF_ENABLE_DEVICE_CONTROL,
-            default=bool(
-                options.get(CONF_ENABLE_DEVICE_CONTROL, options.get(CONF_LLM_HASS_API))
-            ),
-        ): BooleanSelector(),
-        vol.Required(
-            CONF_ALLOW_ALL_SATELLITES,
-            default=bool(options.get(CONF_ALLOW_ALL_SATELLITES, False)),
-        ): BooleanSelector(),
-        vol.Optional(
-            CONF_ALLOWED_SATELLITES,
-            **satellite_field_options,
-        ): EntitySelector(
-            EntitySelectorConfig(domain="assist_satellite", multiple=True)
-        ),
-        vol.Required(
-            CONF_ENABLE_SHARED_MEMORY,
-            default=bool(options.get(CONF_ENABLE_SHARED_MEMORY, False)),
-        ): BooleanSelector(),
     }
+    if decision_model_options:
+        fields[
+            vol.Optional(
+                CONF_DECISION_MODEL,
+                **(
+                    {"default": options[CONF_DECISION_MODEL]}
+                    if CONF_DECISION_MODEL in options
+                    else {}
+                ),
+            )
+        ] = SelectSelector(
+            SelectSelectorConfig(options=decision_model_options, custom_value=False)
+        )
+    fields.update(
+        {
+            vol.Required(
+                CONF_AI_TASK_TIMEOUT,
+                default=options.get(CONF_AI_TASK_TIMEOUT, DEFAULT_AI_TASK_TIMEOUT),
+            ): vol.All(vol.Coerce(int), vol.Range(min=1)),
+            vol.Required(
+                CONF_ENABLE_DEVICE_CONTROL,
+                default=bool(
+                    options.get(
+                        CONF_ENABLE_DEVICE_CONTROL, options.get(CONF_LLM_HASS_API)
+                    )
+                ),
+            ): BooleanSelector(),
+            vol.Required(
+                CONF_ALLOW_ALL_SATELLITES,
+                default=bool(options.get(CONF_ALLOW_ALL_SATELLITES, False)),
+            ): BooleanSelector(),
+            vol.Optional(
+                CONF_ALLOWED_SATELLITES,
+                **satellite_field_options,
+            ): EntitySelector(
+                EntitySelectorConfig(domain="assist_satellite", multiple=True)
+            ),
+            vol.Required(
+                CONF_ENABLE_SHARED_MEMORY,
+                default=bool(options.get(CONF_ENABLE_SHARED_MEMORY, False)),
+            ): BooleanSelector(),
+        }
+    )
     if home_assistant_api_supported() or options.get(CONF_ENABLE_HOME_ASSISTANT_API):
         fields[
             vol.Required(
@@ -819,6 +880,25 @@ def _model_label(model: Any) -> str:
     label = getattr(model, "name", None) or model.id
     multiplier = model_multiplier(model)
     return f"{label} ({multiplier:g}x)" if multiplier is not None else label
+
+
+def _decision_model_options(models: list[Any]) -> list[SelectOptionDict]:
+    """Convert SDK decision model records to Home Assistant selector options."""
+    return [
+        SelectOptionDict(
+            label=getattr(model, "name", None) or model.id,
+            value=model.id,
+        )
+        for model in models
+    ]
+
+
+def _default_decision_model_id(models: list[Any]) -> str:
+    """Return the default decision model ID, falling back to the first entry."""
+    for model in models:
+        if getattr(model, "is_default", False):
+            return model.id
+    return models[0].id
 
 
 def _billing_snapshot(

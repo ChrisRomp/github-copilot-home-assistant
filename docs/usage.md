@@ -420,6 +420,50 @@ including after a timeout, because usage may already have occurred. Reference
 images/editing are not supported by this release; omit `attachments` from
 generation requests.
 
+### Decisions (preview)
+
+When your Copilot account has access to Copilot decision models, the separate
+**GitHub Copilot Decisions** entity (`ai_task.github_copilot_decisions`)
+supports Home Assistant's `ai_task.evaluate` action for calibrated boolean
+(`noul`), multi-class (`choice`), and ordered-level (`score`) evaluations:
+
+```yaml
+action: ai_task.evaluate
+data:
+  entity_id: ai_task.github_copilot_decisions
+  task_name: hallway motion check
+  state:
+    hallway_motion: "on"
+    front_door: "closed"
+    time_of_day: "02:15"
+  questions:
+    occupied:
+      type: noul
+      instructions: Is someone actively walking through the hallway?
+    lighting_mode:
+      type: choice
+      instructions: Which hallway lighting level fits best?
+      criteria:
+        "off": Keep lights off.
+        nightlight: Turn on dim nightlight.
+        full: Turn on full brightness.
+    urgency:
+      type: score
+      instructions: How urgent is it to notify the household?
+      criteria:
+        - Routine household movement.
+        - Unusual activity worth logging.
+        - Possible security concern requiring immediate attention.
+response_variable: decision
+```
+
+Decisions evaluations use the **Decision model** setting (or your account's
+default decision model) rather than your chat or AI Task model. They do not use
+Assist device tools, MCP tools, Spook tools, or shared memory, and do not
+support file or image attachments yet. Evaluation timeouts are clamped to the
+decision service's 30-second maximum. If a decision model refuses a question,
+the action raises an error naming the refused question ID.
+
 ## Model selection and fallback
 
 The model picker shows the models currently available to your account, including

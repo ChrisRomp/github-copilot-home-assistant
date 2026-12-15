@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from .const import (
+    CONF_DECISION_MODEL,
     CONF_ENABLE_SHARED_MEMORY,
     CONF_ENABLE_SPOOK_API,
     DOMAIN,
@@ -29,6 +30,12 @@ async def async_get_config_entry_diagnostics(
     images = getattr(runtime, "image_models", None)
     image_model = next((model for model in images or [] if model.is_default), None)
     availability = getattr(image_model, "availability", None)
+    configured_decision_model = entry.options.get(CONF_DECISION_MODEL)
+    decision_model = (
+        runtime.decision_model(configured_decision_model)
+        if runtime is not None and callable(getattr(runtime, "decision_model", None))
+        else None
+    )
     return {
         "auth_method": entry.data.get("auth_method"),
         "has_access_token": bool(entry.data.get("access_token")),
@@ -50,6 +57,8 @@ async def async_get_config_entry_diagnostics(
         "image_host_budget_verified": IMAGE_HOST_BUDGET_VERIFIED,
         "native_image_model": getattr(image_model, "id", None),
         "native_image_model_availability": getattr(availability, "value", availability),
+        "decision_model": configured_decision_model,
+        "native_decision_model": getattr(decision_model, "id", None),
         "device_control_enabled": entry.options.get("enable_device_control", False),
         "home_assistant_api_enabled": entry.options.get(
             "enable_home_assistant_api", False
