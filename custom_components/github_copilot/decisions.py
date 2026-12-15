@@ -86,7 +86,11 @@ def _build_context(state: Any) -> DecisionContext:
         return DecisionContext(kind=DecisionContextKind.TEXT, text=state)
     if isinstance(state, dict):
         return DecisionContext(kind=DecisionContextKind.JSON, value=state)
-    if isinstance(state, list) and state and all(isinstance(item, dict) for item in state):
+    if (
+        isinstance(state, list)
+        and state
+        and all(isinstance(item, dict) for item in state)
+    ):
         return DecisionContext(kind=DecisionContextKind.JSON, value=state)
     return DecisionContext(
         kind=DecisionContextKind.TEXT,
@@ -173,7 +177,10 @@ def build_decision_request(
                     while True:
                         candidate = f"opt_{alias_index}"
                         alias_index += 1
-                        if candidate not in reserved and candidate not in alias_to_original:
+                        if (
+                            candidate not in reserved
+                            and candidate not in alias_to_original
+                        ):
                             wire_value = candidate
                             break
                 alias_to_original[wire_value] = original_key
@@ -255,10 +262,7 @@ def parse_decision_result(
         qtype = question["type"]
 
         if qtype == "noul":
-            if (
-                answer.kind != DecisionAnswerKind.BOOLEAN
-                or answer.probability is None
-            ):
+            if answer.kind != DecisionAnswerKind.BOOLEAN or answer.probability is None:
                 raise HomeAssistantError(
                     f"Decision model returned an invalid boolean answer for '{qid}'."
                 )
@@ -462,12 +466,8 @@ async def async_evaluate_decision(
                 "The GitHub Copilot decision request timed out."
             ) from err
 
-        _LOGGER.debug(
-            "Copilot decision evaluation failed (%s)", type(err).__name__
-        )
-        raise HomeAssistantError(
-            "GitHub Copilot decision evaluation failed."
-        ) from err
+        _LOGGER.debug("Copilot decision evaluation failed (%s)", type(err).__name__)
+        raise HomeAssistantError("GitHub Copilot decision evaluation failed.") from err
 
     parsed = parse_decision_result(task, result, choice_key_maps)
     if runtime.backend is not None and callable(

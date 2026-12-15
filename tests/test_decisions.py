@@ -113,9 +113,7 @@ def test_build_decision_request_enforces_limits():
     too_many_questions = ai_task.EvaluationTask(
         name="Too many",
         state="x",
-        questions={
-            f"q{i}": {"type": "noul", "instructions": "yes?"} for i in range(3)
-        },
+        questions={f"q{i}": {"type": "noul", "instructions": "yes?"} for i in range(3)},
     )
     with pytest.raises(HomeAssistantError, match="exceeding the model limit of 2"):
         build_decision_request(
@@ -327,9 +325,7 @@ def _mock_runtime(
             _clear_quota_issue=Mock(),
         ),
         client=SimpleNamespace(
-            rpc=SimpleNamespace(
-                decisions=SimpleNamespace(ask=ask_mock or AsyncMock())
-            )
+            rpc=SimpleNamespace(decisions=SimpleNamespace(ask=ask_mock or AsyncMock()))
         ),
         async_list_models=AsyncMock(),
     )

@@ -107,7 +107,8 @@ defaults on a new setup.
 | --- | --- | --- |
 | **Conversation model** | No preset; choose a model | Select **Auto**, if available, or a specific model from your Copilot account. Luna- or Haiku-class models are a good starting point for fast, efficient responses. |
 | **AI Task model** | Uses the conversation model at setup | Lets automations use a different model. Later changes to the conversation model do not change the saved AI Task model. |
-| **AI Task timeout (seconds)** | 180 seconds | Sets the AI Task timeout. Assist still has a 60-second timeout. |
+| **Decision model** | Account default decision model (shown only when available) | Model used by the separate **GitHub Copilot Decisions** AI Task entity for `ai_task.evaluate` calls. |
+| **AI Task timeout (seconds)** | 180 seconds | Sets the AI Task timeout. Assist still has a 60-second timeout. Decisions evaluations cap at 30 seconds. |
 | **Allow control of Assist-exposed devices** | Off | Allows conversations and AI Tasks to use Assist-exposed tools. |
 | **Allow history from all Assist satellites** | Off | Grants read-only history access to all current and future registered satellites. Enable it only if you trust every endpoint. |
 | **Assist satellites allowed to read history** | None selected | Gives selected, registered satellites read-only access to history for currently Assist-exposed entities when no Home Assistant user is linked. This trusts the endpoint, not the speaker. |
@@ -163,9 +164,12 @@ You can change these settings later under
 **Settings > Devices & services > GitHub Copilot > Configure** (the gear icon
 beside the integration entry).
 
-An AI Task entity appears alongside the conversation entity without another
-sign-in. It normally uses `ai_task.github_copilot`; use the actual entity ID shown
-in your installation. See [AI Tasks](usage.md#ai-tasks) for examples.
+Two AI Task entities appear alongside the conversation entity without another
+sign-in: `ai_task.github_copilot` for data and image tasks, and
+`ai_task.github_copilot_decisions` for structured Decisions evaluations
+(`ai_task.evaluate`) when your Copilot account has access to decision models.
+Use the actual entity IDs shown in your installation. See
+[AI Tasks](usage.md#ai-tasks) for examples.
 
 ## 5. Test a conversation
 

@@ -537,7 +537,7 @@ async def async_probe_models(
 async def async_probe_model_catalog(
     access_token: str, *, flow_id: str, hass: HomeAssistant
 ) -> tuple[list[Any], list[Any] | None, list[Any] | None]:
-    """Start an isolated client and discover authorized chat, image, and decision models."""
+    """Start an isolated client and discover chat, image, and decision models."""
     from copilot import CopilotClient
     from copilot.client import RuntimeConnection
 

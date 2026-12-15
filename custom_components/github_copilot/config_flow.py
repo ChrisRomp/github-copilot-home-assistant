@@ -419,10 +419,7 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
                 CONF_AI_TASK_MODEL,
                 self._entry.options.get(CONF_AI_TASK_MODEL, options[CONF_MODEL]),
             )
-            if (
-                not self._decision_models
-                and CONF_DECISION_MODEL in self._entry.options
-            ):
+            if not self._decision_models and CONF_DECISION_MODEL in self._entry.options:
                 options.setdefault(
                     CONF_DECISION_MODEL, self._entry.options[CONF_DECISION_MODEL]
                 )

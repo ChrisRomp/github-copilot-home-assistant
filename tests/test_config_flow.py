@@ -34,9 +34,7 @@ def flow_setup(ha_boundary, monkeypatch):
         }
     )
     identity = AsyncMock(return_value="123")
-    probe = AsyncMock(
-        return_value=([SimpleNamespace(id="gpt-6-luna")], None, None)
-    )
+    probe = AsyncMock(return_value=([SimpleNamespace(id="gpt-6-luna")], None, None))
     monkeypatch.setattr(module, "request_device_code", device)
     monkeypatch.setattr(module, "async_get_account_id", identity)
     monkeypatch.setattr(module, "async_probe_model_catalog", probe)
