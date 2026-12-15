@@ -970,7 +970,7 @@ def install(mode: str, version: str) -> None:
             "import sys; from importlib.metadata import version as v; "
             "print('Python', sys.version.split()[0]); "
             "print('Home Assistant', v('homeassistant')); "
-            "print('github-copilot-sdk', v('github-copilot-sdk'))",
+            "print('microsoft-copilot-sdk', v('microsoft-copilot-sdk'))",
         ],
         check=True,
     )

@@ -37,7 +37,7 @@ jobs:
           sdk = [
               requirement
               for requirement in project["optional-dependencies"]["dev"]
-              if requirement.startswith("github-copilot-sdk==")
+              if requirement.startswith("microsoft-copilot-sdk==")
           ]
           assert sdk == manifest["requirements"], "SDK pins differ"
           PY
