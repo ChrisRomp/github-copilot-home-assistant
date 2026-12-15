@@ -962,7 +962,7 @@ async def test_real_live_context_filters_exposed_entities_without_promoting_data
         assert "PRIVATE_VALUE" not in results[0].text_result_for_llm
         assert "MEDIA_TITLE_INJECTION" not in results[0].text_result_for_llm
         assert (
-            client.create_session.await_args.kwargs["organization_custom_instructions"]
+            client.create_session.await_args.kwargs["instructions"]["organization_text"]
             == ""
         )
         assert "DO_NOT_ELEVATE_THIS_CONTEXT" not in json.dumps(

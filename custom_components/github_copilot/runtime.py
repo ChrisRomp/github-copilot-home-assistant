@@ -99,13 +99,15 @@ class CopilotRuntime:
         await asyncio.to_thread(self.base_directory.mkdir, parents=True, exist_ok=True)
         self.client = await asyncio.to_thread(
             CopilotClient,
-            connection=RuntimeConnection.for_stdio(path=runtime_path),
-            use_logged_in_user=False,
-            base_directory=str(self.base_directory),
-            # The backend owns idle expiry and deletes native sessions on eviction.
-            session_idle_timeout_seconds=0,
+            runtime=RuntimeConnection.for_spawned_stdio(
+                path=runtime_path,
+                base_directory=str(self.base_directory),
+                # The backend owns idle expiry and deletes native sessions on eviction.
+                session_idle_timeout_seconds=0,
+            ),
+            github={"use_logged_in_user": False},
             mode="empty",
-            log_level="error",
+            observability={"log_level": "error"},
         )
         await self.client.start()
         self._session_cleanup = SessionCleanup(
@@ -406,7 +408,7 @@ async def _async_list_model_catalog(
     client: Any, access_token: str
 ) -> tuple[list[Any], list[Any] | None]:
     """Keep chat and image capabilities from the same authenticated discovery."""
-    from copilot.generated.rpc import ModelsListRequest
+    from copilot.rpc import ModelsListRequest
 
     result = await client.rpc.models.list(ModelsListRequest(git_hub_token=access_token))
     images = getattr(result, "image_models", None)
@@ -531,12 +533,13 @@ async def async_probe_model_catalog(
     try:
         client = cleanup.client = await asyncio.to_thread(
             CopilotClient,
-            connection=RuntimeConnection.for_stdio(path=runtime_path),
-            github_token=access_token,
-            use_logged_in_user=False,
-            base_directory=str(base_directory),
+            runtime=RuntimeConnection.for_spawned_stdio(
+                path=runtime_path,
+                base_directory=str(base_directory),
+            ),
+            github={"token": access_token, "use_logged_in_user": False},
             mode="empty",
-            log_level="error",
+            observability={"log_level": "error"},
         )
         await client.start()
         catalog = await _async_list_model_catalog(client, access_token)

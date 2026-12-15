@@ -16,9 +16,10 @@ from typing import TYPE_CHECKING, Any, NoReturn
 import probatio
 import voluptuous as vol
 from copilot import ToolSet
-from copilot.generated.rpc import (
+from copilot.rpc import (
     PermissionDecisionApproveOnce,
     PermissionDecisionReject,
+    SessionUpdateInstructionOptions,
     SessionUpdateOptionsParams,
     ToolsExecuteRequest,
 )
@@ -717,7 +718,9 @@ class ConversationBackend:
                 # Only owner-authored text enters the mutable system-instruction field.
                 await record.session.rpc.options.update(
                     SessionUpdateOptionsParams(
-                        organization_custom_instructions=instructions
+                        instructions=SessionUpdateInstructionOptions(
+                            organization_text=instructions
+                        )
                     )
                 )
                 record.prompt_context["instructions"] = instructions
@@ -1832,46 +1835,56 @@ class ConversationBackend:
                         },
                     },
                 },
-                organization_custom_instructions=prompt_context["instructions"],
-                tools=sdk_tools,
-                # Adds tool_search_tool only while some tool is deferred.
-                tool_search=(
-                    {"enabled": True, "defer_threshold": 1}
-                    if image_request is None
-                    else None
-                ),
-                available_tools=(
-                    [f"builtin:{IMAGE_TOOL_NAME}"]
-                    if image_request is not None
-                    else ToolSet().add_custom("*")
-                ),
-                image_generation={
-                    "enabled": image_request is not None,
-                    "save_to_disk": False,
+                instructions={
+                    "organization_text": prompt_context["instructions"],
+                    "skip_custom_instructions": True,
                 },
-                github_token=github_token,
-                github_token_provider=None if github_token else self.token_provider,
-                on_permission_request=permission,
-                streaming=True,
-                enable_session_store=False,
-                memory={"enabled": False},
-                # Keep memory inventories and history results inline; the
-                # runtime would replace them with unreadable file references.
-                large_output=(
-                    {"max_size_bytes": MEMORY_MAX_RESULT_BYTES}
-                    if not task_mode
-                    and (self._memory_enabled or history_status == "available")
-                    else None
-                ),
-                enable_skills=False,
-                enable_file_hooks=False,
+                tools={
+                    "definitions": sdk_tools,
+                    # Adds tool_search_tool only while some tool is deferred.
+                    "search": (
+                        {"enabled": True, "defer_threshold": 1}
+                        if image_request is None
+                        else None
+                    ),
+                    "available_tools": (
+                        [f"builtin:{IMAGE_TOOL_NAME}"]
+                        if image_request is not None
+                        else ToolSet().add_custom("*")
+                    ),
+                    "image_generation": {
+                        "enabled": image_request is not None,
+                        "save_to_disk": False,
+                    },
+                    # Keep memory inventories and history results inline; the
+                    # runtime would replace them with unreadable file references.
+                    "large_output": (
+                        {"max_size_bytes": MEMORY_MAX_RESULT_BYTES}
+                        if not task_mode
+                        and (self._memory_enabled or history_status == "available")
+                        else None
+                    ),
+                    "manage_schedule_enabled": False,
+                },
+                github={
+                    "token": github_token,
+                    "token_provider": None if github_token else self.token_provider,
+                    "telemetry_enabled": False,
+                },
+                permissions={"on_request": permission},
+                events={"streaming": True},
+                state={
+                    "enable_cross_session_store": False,
+                    "memory": {"enabled": False},
+                },
+                skills={"enabled": False},
+                hooks={"enable_repository_hooks": False},
                 enable_config_discovery=False,
-                enable_session_telemetry=False,
-                enable_mcp_apps=False,
-                enable_host_git_operations=False,
-                manage_schedule_enabled=False,
-                coauthor_enabled=False,
-                skip_custom_instructions=True,
+                mcp={"enable_apps": False},
+                git={
+                    "enable_host_git_operations": False,
+                    "coauthor_enabled": False,
+                },
             )
         )
         try:
