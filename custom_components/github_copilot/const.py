@@ -19,6 +19,9 @@ CONF_MODEL_BILLING = "model_billing"
 CONF_AI_TASK_MODEL = "ai_task_model"
 CONF_AI_TASK_MODEL_BILLING = "ai_task_model_billing"
 CONF_DECISION_MODEL = "decision_model"
+# SDK virtual model ID for Auto / Copilot Fusion routing (AutoTierMetadata).
+AUTO_MODEL_ID = "auto"
+AUTO_MODEL_LABEL = "Copilot Fusion (Auto)"
 CONF_AI_TASK_TIMEOUT = "ai_task_timeout"
 DEFAULT_AI_TASK_TIMEOUT = 180
 DATA_IMAGE_LOCK = f"{DOMAIN}_image_lock"

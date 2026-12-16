@@ -539,3 +539,106 @@ async def test_setup_shows_decision_model_picker_only_when_available(flow_setup)
         {**submitted, "decision_model": "decision-fast"}
     )
     assert created["options"]["decision_model"] == "decision-fast"
+
+
+async def test_setup_supports_copilot_free_auto_only_account(flow_setup):
+    setup = flow_setup
+    free_auto = SimpleNamespace(
+        default_tier="balance",
+        tiers=[
+            SimpleNamespace(
+                id="balance",
+                status=SimpleNamespace(enabled=True, picker_visible=True),
+            ),
+            SimpleNamespace(
+                id="hydrafusion",
+                status=SimpleNamespace(enabled=False, picker_visible=True),
+            ),
+        ],
+    )
+    setup.probe.return_value = ([], None, None, free_auto)
+
+    form = await setup.flow.async_step_pat({"token": "github_pat_free"})
+    assert form["type"] == "form"
+    assert form["step_id"] == "model"
+    assert setup.flow._model_options() == [
+        {"label": "Copilot Fusion (Auto)", "value": "auto"}
+    ]
+
+    submitted = form["data_schema"]({"model": "auto"})
+    created = await setup.flow.async_step_model(submitted)
+    assert created["type"] == "create_entry"
+    assert created["options"]["model"] == "auto"
+    assert created["options"]["ai_task_model"] == "auto"
+
+
+async def test_setup_aborts_no_models_when_auto_tiers_disabled_or_hidden(flow_setup):
+    setup = flow_setup
+    unavailable_auto = SimpleNamespace(
+        default_tier="balance",
+        tiers=[
+            SimpleNamespace(
+                id="hydrafusion",
+                status=SimpleNamespace(enabled=False, picker_visible=True),
+            ),
+            SimpleNamespace(
+                id="fast",
+                status=SimpleNamespace(enabled=True, picker_visible=False),
+            ),
+        ],
+    )
+    setup.probe.return_value = ([], None, None, unavailable_auto)
+
+    result = await setup.flow.async_step_pat({"token": "github_pat_none"})
+    assert result == {"type": "abort", "reason": "no_models"}
+
+
+async def test_reauth_succeeds_for_copilot_free_auto_only_account(flow_setup):
+    setup = flow_setup
+    free_auto = SimpleNamespace(
+        default_tier="balance",
+        tiers=[
+            SimpleNamespace(
+                id="balance",
+                status=SimpleNamespace(enabled=True, picker_visible=True),
+            )
+        ],
+    )
+    setup.probe.return_value = ([], None, None, free_auto)
+    entry = SimpleNamespace(
+        entry_id="entry",
+        data={"account_id": "123", "auth_method": "pat", "access_token": "old"},
+        options={"model": "auto"},
+    )
+    setup.flow._reauth_entry = entry
+
+    result = await setup.flow.async_step_pat({"token": "github_pat_new"})
+    assert result["type"] == "abort"
+    assert result["reason"] == "reauth_successful"
+
+
+async def test_setup_model_labels_normalize_auto_and_accept_copilot_fusion(flow_setup):
+    setup = flow_setup
+    setup.probe.return_value = (
+        [
+            SimpleNamespace(id="auto", name="Auto"),
+            SimpleNamespace(id="gpt-6-luna", name="GPT-6 Luna"),
+        ],
+        None,
+        None,
+        None,
+    )
+    await setup.flow.async_step_pat({"token": "github_pat_paid"})
+    assert setup.flow._model_options() == [
+        {"label": "Copilot Fusion (Auto)", "value": "auto"},
+        {"label": "GPT-6 Luna", "value": "gpt-6-luna"},
+    ]
+
+    setup.probe.return_value = (
+        [SimpleNamespace(id="auto", name="Copilot Fusion")],
+        None,
+        None,
+        None,
+    )
+    await setup.flow.async_step_pat({"token": "github_pat_paid"})
+    assert setup.flow._model_options() == [{"label": "Copilot Fusion", "value": "auto"}]

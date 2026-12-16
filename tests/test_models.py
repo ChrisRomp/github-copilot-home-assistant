@@ -7,11 +7,17 @@ from types import SimpleNamespace
 
 import pytest
 
+from custom_components.github_copilot.const import AUTO_MODEL_ID, AUTO_MODEL_LABEL
 from custom_components.github_copilot.models import (
+    AutoModel,
+    auto_available,
     find_fallback_model,
+    has_auto_model,
     model_family,
+    model_label,
     resolve_model,
     selectable_models,
+    supports_vision,
 )
 
 
@@ -118,3 +124,118 @@ def test_equal_version_distance_prefers_older_model():
         find_fallback_model("gpt-6-sol", [_model("gpt-7-sol"), _model("gpt-5-sol")])
         == "gpt-5-sol"
     )
+
+
+def _auto_metadata(*tiers: tuple[str, bool, bool | None]) -> SimpleNamespace:
+    return SimpleNamespace(
+        default_tier="balance",
+        tiers=[
+            SimpleNamespace(
+                id=tier_id,
+                status=SimpleNamespace(enabled=enabled, picker_visible=visible),
+            )
+            for tier_id, enabled, visible in tiers
+        ],
+    )
+
+
+def test_auto_available_requires_enabled_picker_visible_tier() -> None:
+    assert not auto_available(None)
+    assert not auto_available(SimpleNamespace(tiers=[]))
+    assert not auto_available(
+        _auto_metadata(("hydrafusion", False, True), ("fast", True, False))
+    )
+    assert auto_available(
+        _auto_metadata(("balance", True, True), ("hydrafusion", False, True))
+    )
+    # Absent picker_visible defaults to visible per SDK schema.
+    assert auto_available(_auto_metadata(("balance", True, None)))
+
+
+def test_selectable_models_synthesizes_auto_for_copilot_free_and_avoids_duplicates():
+    free_auto = _auto_metadata(("balance", True, True), ("hydrafusion", False, True))
+
+    free_selectable = selectable_models([], auto=free_auto)
+    assert free_selectable == [AutoModel()]
+    assert free_selectable[0].id == AUTO_MODEL_ID
+    assert free_selectable[0].name == AUTO_MODEL_LABEL
+    assert not supports_vision(free_selectable[0])
+    assert has_auto_model([], auto=free_auto)
+
+    # Paid catalog without explicit auto entry prepends AutoModel.
+    paid = [_model("gpt-6-luna")]
+    assert [m.id for m in selectable_models(paid, auto=free_auto)] == [
+        AUTO_MODEL_ID,
+        "gpt-6-luna",
+    ]
+
+    # Explicit enabled auto model in catalog is preserved without duplication.
+    explicit_auto = _model("auto")
+    explicit_auto.name = "Auto"
+    assert selectable_models([explicit_auto, _model("gpt-6-luna")], auto=free_auto) == [
+        explicit_auto,
+        _model("gpt-6-luna"),
+    ]
+
+    # Explicit disabled auto model in catalog is not re-enabled via auto metadata.
+    disabled_auto = _model("auto", "disabled")
+    assert [
+        m.id
+        for m in selectable_models(
+            [disabled_auto, _model("gpt-6-luna")], auto=free_auto
+        )
+    ] == ["gpt-6-luna"]
+    assert not has_auto_model([disabled_auto], auto=free_auto)
+
+    # Disabled/hidden tiers do not synthesize AutoModel.
+    hidden_only = _auto_metadata(("fast", True, False), ("hydrafusion", False, True))
+    assert selectable_models([], auto=hidden_only) == []
+
+
+def test_model_label_formats_auto_and_handles_future_copilot_fusion_rebrand() -> None:
+    assert model_label(AutoModel()) == AUTO_MODEL_LABEL
+    assert model_label(SimpleNamespace(id="auto", name="Auto")) == AUTO_MODEL_LABEL
+    assert model_label(SimpleNamespace(id="auto", name="")) == AUTO_MODEL_LABEL
+    assert (
+        model_label(
+            SimpleNamespace(
+                id="auto", name="Auto", billing=SimpleNamespace(multiplier=0.9)
+            )
+        )
+        == f"{AUTO_MODEL_LABEL} (0.9x)"
+    )
+    assert (
+        model_label(SimpleNamespace(id="auto", name="Copilot Fusion"))
+        == "Copilot Fusion"
+    )
+    assert (
+        model_label(
+            SimpleNamespace(
+                id="gpt-6-luna",
+                name="GPT-6 Luna",
+                billing=SimpleNamespace(multiplier=0),
+            )
+        )
+        == "GPT-6 Luna (0x)"
+    )
+
+
+def test_resolve_model_supports_auto_without_cross_family_fallback() -> None:
+    free_auto = _auto_metadata(("balance", True, True))
+
+    available = resolve_model("auto", [], auto=free_auto)
+    assert available.is_available
+    assert available.model_id == "auto"
+
+    unavailable = resolve_model("auto", [], auto=None)
+    assert not unavailable.is_available
+    assert unavailable.model_id is None
+
+    # Concrete configured model must not silently fall back to Auto on downgrade.
+    downgraded = resolve_model("gpt-6-sol", [], auto=free_auto)
+    assert not downgraded.is_available
+    assert not downgraded.is_fallback
+    assert downgraded.model_id is None
+
+    # Auto never falls back to a concrete model even with a similar prefix.
+    assert find_fallback_model("auto", [_model("auto-2")]) is None

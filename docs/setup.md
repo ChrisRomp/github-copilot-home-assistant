@@ -105,7 +105,7 @@ defaults on a new setup.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| **Conversation model** | No preset; choose a model | Select **Auto**, if available, or a specific model from your Copilot account. Luna- or Haiku-class models are a good starting point for fast, efficient responses. |
+| **Conversation model** | No preset; choose a model | Select **Copilot Fusion (Auto)**, if available (including Copilot Free accounts), or a specific model from your Copilot account. Luna- or Haiku-class models are a good starting point for fast, efficient responses. |
 | **AI Task model** | Uses the conversation model at setup | Lets automations use a different model. Later changes to the conversation model do not change the saved AI Task model. |
 | **Decision model** | Account default decision model (shown only when available) | Model used by the separate **GitHub Copilot Decisions** AI Task entity for `ai_task.evaluate` calls. |
 | **AI Task timeout (seconds)** | 180 seconds | Sets the AI Task timeout. Assist still has a 60-second timeout. Decisions evaluations cap at 30 seconds. |

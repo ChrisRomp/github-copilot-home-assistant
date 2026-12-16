@@ -1430,3 +1430,81 @@ def test_sdk_decision_rpc_types_and_model_list_contract():
 
     err = DecisionErrorData.from_dict({"kind": "rateLimited", "retryAfterMs": 500})
     assert err.kind == DecisionErrorKind.RATE_LIMITED
+
+
+@pytest.mark.asyncio
+async def test_model_catalog_captures_auto_metadata_and_fallback_probe(
+    monkeypatch,
+) -> None:
+    from copilot.rpc import ModelList
+
+    from custom_components.github_copilot import runtime as runtime_module
+    from custom_components.github_copilot.models import auto_available
+
+    parsed = ModelList.from_dict(
+        {
+            "models": [],
+            "auto": {
+                "defaultTier": "balance",
+                "providerId": "copilot",
+                "tiers": [
+                    {
+                        "id": "balance",
+                        "displayName": "Standard",
+                        "description": "Balanced routing",
+                        "type": "auto",
+                        "fusionTier": "standard",
+                        "status": {"enabled": True, "pickerVisible": True},
+                    },
+                    {
+                        "id": "hydrafusion",
+                        "displayName": "High",
+                        "description": "Higher intelligence routing",
+                        "type": "fusion",
+                        "fusionTier": "high",
+                        "status": {
+                            "enabled": False,
+                            "pickerVisible": True,
+                            "reason": "user_not_eligible",
+                        },
+                    },
+                    {
+                        "id": "fast",
+                        "displayName": "Fast",
+                        "description": "Low-latency routing",
+                        "type": "auto",
+                        "status": {"enabled": True, "pickerVisible": False},
+                    },
+                ],
+            },
+        }
+    )
+    assert auto_available(parsed.auto)
+
+    client = SimpleNamespace(
+        rpc=SimpleNamespace(models=SimpleNamespace(list=AsyncMock(return_value=parsed)))
+    )
+    catalog = await runtime_module._async_list_model_catalog(client, "token")
+    assert catalog.models == []
+    assert catalog.auto is parsed.auto
+
+    runtime = _runtime_for_models()
+    runtime.client = client
+    models = await runtime.async_list_models()
+    assert models == []
+    assert runtime.auto_metadata is parsed.auto
+
+    # Probe fallback also populates runtime.auto_metadata.
+    runtime = _runtime_for_models()
+
+    async def failing_rpc(token: str):
+        raise RuntimeError("rpc failed")
+
+    async def probe(token: str, *, flow_id: str, hass):
+        return runtime_module.ModelCatalog([], None, None, parsed.auto)
+
+    runtime._async_list_models_rpc = failing_rpc
+    monkeypatch.setattr(runtime_module, "async_probe_model_catalog", probe)
+    models = await runtime.async_list_models()
+    assert models == []
+    assert runtime.auto_metadata is parsed.auto

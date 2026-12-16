@@ -716,3 +716,38 @@ async def test_options_decision_model_picker_preserves_and_falls_back(options_se
     form = await setup.flow.async_step_init()
     submitted = form["data_schema"]({CONF_MODEL: "gpt-6-sol"})
     assert submitted["decision_model"] == "decision-b"
+
+
+async def test_options_supports_copilot_free_auto_only_and_downgrade(options_setup):
+    setup = options_setup
+    free_auto = SimpleNamespace(
+        default_tier="balance",
+        tiers=[
+            SimpleNamespace(
+                id="balance",
+                status=SimpleNamespace(enabled=True, picker_visible=True),
+            )
+        ],
+    )
+    setup.runtime.async_list_models.return_value = []
+    setup.runtime.auto_metadata = free_auto
+
+    # Existing Copilot Free configuration preserves "auto" cleanly.
+    setup.entry.options[CONF_MODEL] = "auto"
+    setup.entry.options.pop("ai_task_model", None)
+    form = await setup.flow.async_step_init()
+    assert form["type"] == "form"
+    assert form["errors"] == {}
+    assert setup.flow._model_options() == [
+        {"label": "Copilot Fusion (Auto)", "value": "auto"}
+    ]
+    submitted = form["data_schema"]({})
+    assert submitted[CONF_MODEL] == "auto"
+
+    # Downgrade from paid model surfaces model_unavailable and offers Auto.
+    setup.entry.options[CONF_MODEL] = "gpt-6-sol"
+    downgraded_form = await setup.flow.async_step_init()
+    assert downgraded_form["type"] == "form"
+    assert downgraded_form["errors"]["base"] == "model_unavailable"
+    downgraded_submitted = downgraded_form["data_schema"]({})
+    assert downgraded_submitted[CONF_MODEL] == "auto"

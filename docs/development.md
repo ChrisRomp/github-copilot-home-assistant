@@ -702,6 +702,15 @@ successful force-stop.
 
 Task Repair content is derived from both text and vision resolutions from the
 same catalog snapshot, while diagnostics retain the actual selected task model.
+Copilot Free and Auto-only accounts may return an empty `models.list.models`
+list while advertising an enabled, picker-visible tier under `models.list.auto`
+(`AutoTierMetadata`). `models.selectable_models(..., auto=...)` synthesizes the
+virtual `auto` choice (`Copilot Fusion (Auto)`) only when `models` does not
+already include an explicit `auto`/`fusion` entry (so explicit policy
+disablement is never overridden) and keeps `supports_vision` false on the
+synthesized entry rather than inventing unverified vision limits. Display
+labels normalize raw `"Auto"` to `"Copilot Fusion (Auto)"` while preserving
+future SDK display names without keying logic on labels.
 The existing startup model check performs at most two delayed retries while the
 initial catalog is unknown, after 5 and 15 seconds; it stops on shutdown, known
 catalog state, authentication rejection, or quota exhaustion.

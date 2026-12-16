@@ -58,6 +58,7 @@ async def test_diagnostics_platform_returns_only_safe_status(state, monkeypatch)
         "ai_task_model": "selected-model",
         "active_ai_task_model": None,
         "ai_task_timeout": 180,
+        "auto_model_available": False,
         "image_input_verified": True,
         "image_generation_verified": True,
         "image_host_budget_verified": True,
@@ -94,6 +95,7 @@ async def test_diagnostics_handles_missing_optional_entry_values(monkeypatch):
         "ai_task_model": None,
         "active_ai_task_model": None,
         "ai_task_timeout": 180,
+        "auto_model_available": False,
         "image_input_verified": True,
         "image_generation_verified": True,
         "image_host_budget_verified": True,
@@ -137,3 +139,44 @@ async def test_diagnostics_reports_configured_and_resolved_decision_model(monkey
     )
     assert payload["decision_model"] == "decision-fast"
     assert payload["native_decision_model"] == "decision-fast"
+
+
+async def test_diagnostics_reports_auto_model_availability(monkeypatch):
+    monkeypatch.setattr(llm, "async_get_apis", lambda hass: [], raising=False)
+    diagnostics = importlib.import_module(
+        "custom_components.github_copilot.diagnostics"
+    )
+    free_auto = SimpleNamespace(
+        default_tier="balance",
+        tiers=[
+            SimpleNamespace(
+                id="balance",
+                status=SimpleNamespace(enabled=True, picker_visible=True),
+            )
+        ],
+    )
+    entry = SimpleNamespace(
+        entry_id="entry",
+        data={"auth_method": "pat"},
+        options={"model": "auto"},
+    )
+    runtime = SimpleNamespace(
+        is_started=True,
+        backend=SimpleNamespace(active_model="auto"),
+        _models=[],
+        auto_metadata=free_auto,
+    )
+    payload = await diagnostics.async_get_config_entry_diagnostics(
+        SimpleNamespace(data={DOMAIN: {"entry": runtime}}),
+        entry,
+    )
+    assert payload["auto_model_available"] is True
+
+    runtime._models = [
+        SimpleNamespace(id="auto", policy=SimpleNamespace(state="disabled"))
+    ]
+    disabled_payload = await diagnostics.async_get_config_entry_diagnostics(
+        SimpleNamespace(data={DOMAIN: {"entry": runtime}}),
+        entry,
+    )
+    assert disabled_payload["auto_model_available"] is False

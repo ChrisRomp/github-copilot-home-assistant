@@ -80,10 +80,10 @@ from .models import (
     find_fallback_model,
     model_billing,
     model_budget,
-    model_multiplier,
+    model_label,
     selectable_models,
 )
-from .runtime import async_probe_model_catalog
+from .runtime import async_probe_model_catalog, unpack_model_catalog
 from .spook_tools import registered_spook_api
 
 _LOGGER = logging.getLogger(__name__)
@@ -312,13 +312,15 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
             ):
                 return self.async_abort(reason="account_mismatch")
             self._credentials[CONF_ACCOUNT_ID] = account_id
-            models, _, decision_models = await async_probe_model_catalog(
-                self._credentials[CONF_ACCESS_TOKEN],
-                flow_id=uuid.uuid4().hex,
-                hass=self.hass,
+            catalog = unpack_model_catalog(
+                await async_probe_model_catalog(
+                    self._credentials[CONF_ACCESS_TOKEN],
+                    flow_id=uuid.uuid4().hex,
+                    hass=self.hass,
+                )
             )
-            self._models = selectable_models(models)
-            self._decision_models = list(decision_models or [])
+            self._models = selectable_models(catalog.models, auto=catalog.auto)
+            self._decision_models = list(catalog.decision_models or [])
         except (OAuthError, ReauthenticationRequired):
             return self.async_abort(reason="cannot_connect")
         except (OSError, RuntimeError) as err:
@@ -463,8 +465,8 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
             return self.async_create_entry(title="", data=options)
 
         try:
-            models, decision_models = await self._async_list_model_catalog()
-            self._models = selectable_models(models)
+            models, auto, decision_models = await self._async_list_model_catalog()
+            self._models = selectable_models(models, auto=auto)
             self._decision_models = list(decision_models)
         except ReauthenticationRequired:
             await async_start_reauth_flow(self.hass, self._entry)
@@ -544,19 +546,27 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
             data_schema=self._form_schema(form_values),
         )
 
-    async def _async_list_model_catalog(self) -> tuple[list[Any], list[Any]]:
-        """Refresh chat and decision models through runtime or a temporary client."""
+    async def _async_list_model_catalog(
+        self,
+    ) -> tuple[list[Any], Any | None, list[Any]]:
+        """Refresh chat, Auto/Fusion, and decision models via runtime or a probe."""
         runtime = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
         if runtime is not None and runtime.is_started:
             models = await runtime.async_list_models(force_refresh=True)
-            return models, list(getattr(runtime, "decision_models", None) or [])
+            return (
+                models,
+                getattr(runtime, "auto_metadata", None),
+                list(getattr(runtime, "decision_models", None) or []),
+            )
         token = await CredentialStore(
             self.hass, self._entry, OAUTH_CLIENT_ID
         ).async_get_access_token()
-        models, _, decision_models = await async_probe_model_catalog(
-            token, flow_id=uuid.uuid4().hex, hass=self.hass
+        catalog = unpack_model_catalog(
+            await async_probe_model_catalog(
+                token, flow_id=uuid.uuid4().hex, hass=self.hass
+            )
         )
-        return models, list(decision_models or [])
+        return catalog.models, catalog.auto, list(catalog.decision_models or [])
 
     def _form_schema(self, values: Mapping[str, Any]) -> vol.Schema:
         """Build the form and remember the MCP entries it represents."""
@@ -877,9 +887,7 @@ def _satellite_registry_ids(hass: Any, entity_ids: Any) -> list[str]:
 
 def _model_label(model: Any) -> str:
     """Show known billing alongside the account's model choices."""
-    label = getattr(model, "name", None) or model.id
-    multiplier = model_multiplier(model)
-    return f"{label} ({multiplier:g}x)" if multiplier is not None else label
+    return model_label(model)
 
 
 def _decision_model_options(models: list[Any]) -> list[SelectOptionDict]:
