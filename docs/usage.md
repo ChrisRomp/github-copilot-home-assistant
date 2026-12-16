@@ -467,7 +467,11 @@ the action raises an error naming the refused question ID.
 ## Model selection and fallback
 
 The model picker shows the models currently available to your account, including
-any organization restrictions and known billing multipliers.
+**Copilot Fusion (Auto)** when automatic model routing is enabled for your plan
+(such as Copilot Free accounts), along with any organization restrictions and
+known billing multipliers. Because automatic routing does not publish fixed
+vision limits, camera and image-analysis AI Tasks require a specific
+vision-capable model.
 
 If your chosen model becomes unavailable, Copilot tries the closest available
 version in the same family and shows a notice in **Settings > Repairs**. Your

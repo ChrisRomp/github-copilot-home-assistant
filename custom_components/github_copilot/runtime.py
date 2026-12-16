@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
@@ -53,6 +53,27 @@ _LOGGER = logging.getLogger(__name__)
 _DATA_PROBE_CLEANUP = f"{DOMAIN}_probe_cleanup"
 
 
+class ModelCatalog(NamedTuple):
+    """Chat, image, decision, and Auto/Copilot Fusion metadata from one probe."""
+
+    models: list[Any]
+    image_models: list[Any] | None = None
+    decision_models: list[Any] | None = None
+    auto: Any | None = None
+
+
+def unpack_model_catalog(raw: Any) -> ModelCatalog:
+    """Normalize a 3- or 4-item model catalog tuple into a ModelCatalog."""
+    if isinstance(raw, ModelCatalog):
+        return raw
+    items = tuple(raw)
+    if len(items) == 4:
+        return ModelCatalog(items[0], items[1], items[2], items[3])
+    if len(items) == 3:
+        return ModelCatalog(items[0], items[1], items[2], None)
+    raise ValueError(f"Expected 3 or 4 model catalog items, got {len(items)}")
+
+
 class CopilotRuntime:
     """Own the SDK client process for one config entry."""
 
@@ -69,6 +90,7 @@ class CopilotRuntime:
         self._models: list[Any] | None = None
         self.image_models: list[Any] | None = None
         self.decision_models: list[Any] | None = None
+        self.auto_metadata: Any | None = None
         self._models_fetched_at = 0.0
         self._models_lock = asyncio.Lock()
         self._stop_lock = asyncio.Lock()
@@ -134,6 +156,7 @@ class CopilotRuntime:
                 self._session_cleanup.stop()
             self.image_models = None
             self.decision_models = None
+            self.auto_metadata = None
             async_dispatcher_send(
                 self.hass, f"{MODELS_UPDATED_SIGNAL}_{self.entry.entry_id}"
             )
@@ -148,6 +171,7 @@ class CopilotRuntime:
             self.async_list_models,
             access_token_getter=self.credentials.async_get_access_token,
             image_model_getter=self.image_model,
+            auto_metadata_getter=lambda: self.auto_metadata,
             force_stop=lambda: self._async_force_stop_client(client),
             on_runtime_failure=on_runtime_failure,
             memory=self.memory,
@@ -343,15 +367,15 @@ class CopilotRuntime:
                         "using a temporary client",
                         type(err).__name__,
                     )
-                    (
-                        models,
-                        image_models,
-                        decision_models,
-                    ) = await async_probe_model_catalog(
-                        token, flow_id=self.entry.entry_id, hass=self.hass
+                    catalog = unpack_model_catalog(
+                        await async_probe_model_catalog(
+                            token, flow_id=self.entry.entry_id, hass=self.hass
+                        )
                     )
-                    self.image_models = image_models
-                    self.decision_models = decision_models
+                    models = catalog.models
+                    self.image_models = catalog.image_models
+                    self.decision_models = catalog.decision_models
+                    self.auto_metadata = catalog.auto
             except Exception as err:
                 if is_quota_error(err):
                     if self.backend is not None:
@@ -421,27 +445,28 @@ class CopilotRuntime:
         """List models with an explicit token on the already running client."""
         if self.client is None:
             raise RuntimeError("The Copilot runtime is not started.")
-        (
-            models,
-            self.image_models,
-            self.decision_models,
-        ) = await _async_list_model_catalog(self.client, token)
-        return models
+        catalog = unpack_model_catalog(
+            await _async_list_model_catalog(self.client, token)
+        )
+        self.image_models = catalog.image_models
+        self.decision_models = catalog.decision_models
+        self.auto_metadata = catalog.auto
+        return catalog.models
 
 
-async def _async_list_model_catalog(
-    client: Any, access_token: str
-) -> tuple[list[Any], list[Any] | None, list[Any] | None]:
-    """Keep chat, image, and decision capabilities from the same discovery."""
+async def _async_list_model_catalog(client: Any, access_token: str) -> ModelCatalog:
+    """Keep chat, image, decision, and Auto/Fusion metadata from one discovery."""
     from copilot.rpc import ModelsListRequest
 
     result = await client.rpc.models.list(ModelsListRequest(git_hub_token=access_token))
     images = getattr(result, "image_models", None)
     decisions = getattr(result, "decision_models", None)
-    return (
+    auto = getattr(result, "auto", None)
+    return ModelCatalog(
         list(result.models),
         list(images) if images is not None else None,
         list(decisions) if decisions is not None else None,
+        auto,
     )
 
 
@@ -528,16 +553,16 @@ async def async_probe_models(
     access_token: str, *, flow_id: str, hass: HomeAssistant
 ) -> list[Any]:
     """Return chat models for configuration flows."""
-    models, _, _ = await async_probe_model_catalog(
-        access_token, flow_id=flow_id, hass=hass
+    catalog = unpack_model_catalog(
+        await async_probe_model_catalog(access_token, flow_id=flow_id, hass=hass)
     )
-    return models
+    return catalog.models
 
 
 async def async_probe_model_catalog(
     access_token: str, *, flow_id: str, hass: HomeAssistant
-) -> tuple[list[Any], list[Any] | None, list[Any] | None]:
-    """Start an isolated client and discover chat, image, and decision models."""
+) -> ModelCatalog:
+    """Start an isolated client and discover chat, image, decision, and Auto models."""
     from copilot import CopilotClient
     from copilot.client import RuntimeConnection
 

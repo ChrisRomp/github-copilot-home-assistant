@@ -5722,3 +5722,39 @@ async def test_duplicate_mcp_tool_names_are_skipped(setup, monkeypatch, write_gr
     prompt = setup.session.send_and_wait.await_args.args[0]
     assert "1 remote MCP tool(s) were skipped" in prompt
     await assert_clean(setup)
+
+
+async def test_backend_supports_copilot_free_auto_model_and_rejects_vision(setup):
+    free_auto = SimpleNamespace(
+        default_tier="balance",
+        tiers=[
+            SimpleNamespace(
+                id="balance",
+                status=SimpleNamespace(enabled=True, picker_visible=True),
+            )
+        ],
+    )
+    setup.entry.options = {CONF_MODEL: "auto"}
+    setup.lister.return_value = []
+    setup.backend._auto_metadata_getter = lambda: free_auto
+
+    # Conversation turn resolves "auto" with model="auto" and creates no Repairs.
+    await turn(setup)
+    assert setup.backend.active_model == "auto"
+    assert setup.client.create_session.await_args.kwargs["model"] == "auto"
+    assert setup.issues == {}
+
+    # Text AI Task resolves "auto" cleanly.
+    resolved_task = await setup.backend.async_resolve_model(task_mode=True)
+    assert resolved_task == "auto"
+    assert setup.issues == {}
+
+    # Vision AI Task refuses cleanly because synthesized Auto reports no vision limits.
+    with pytest.raises(setup.error, match="does not report vision support"):
+        await setup.backend.async_resolve_model(task_mode=True, require_vision=True)
+
+    # Runtime rejection of "auto" suppresses synthesized AutoModel instead of looping.
+    with pytest.raises(setup.error, match="no longer available"):
+        await setup.backend.async_resolve_model(unavailable_model="auto")
+
+    await assert_clean(setup)

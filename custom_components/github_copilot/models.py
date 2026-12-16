@@ -9,7 +9,21 @@ from dataclasses import dataclass
 from itertools import zip_longest
 from typing import Any
 
+from .const import AUTO_MODEL_ID, AUTO_MODEL_LABEL
+
 _VERSION_TOKEN = re.compile(r"^v?\d+(?:\.\d+)*$")
+_AUTO_MODEL_IDS = frozenset({AUTO_MODEL_ID, "fusion"})
+
+
+@dataclass(frozen=True)
+class AutoModel:
+    """Selectable representation of the SDK's virtual Auto / Copilot Fusion model."""
+
+    id: str = AUTO_MODEL_ID
+    name: str = AUTO_MODEL_LABEL
+    policy: Any = None
+    billing: Any = None
+    capabilities: Any = None
 
 
 @dataclass(frozen=True)
@@ -37,9 +51,58 @@ def _policy_state(model: Any) -> str | None:
     return getattr(state, "value", state)
 
 
-def selectable_models(models: Iterable[Any]) -> list[Any]:
-    """Return models that are not disabled by account or organization policy."""
-    return [model for model in models if _policy_state(model) != "disabled"]
+def auto_available(auto: Any) -> bool:
+    """Return whether SDK AutoTierMetadata advertises a selectable Auto/Fusion tier."""
+    if auto is None:
+        return False
+    tiers = getattr(auto, "tiers", None)
+    if not isinstance(tiers, Iterable) or isinstance(tiers, (str, bytes)):
+        return False
+    for tier in tiers:
+        status = getattr(tier, "status", None)
+        if (
+            getattr(status, "enabled", None) is True
+            and getattr(status, "picker_visible", None) is not False
+        ):
+            return True
+    return False
+
+
+def selectable_models(models: Iterable[Any], *, auto: Any = None) -> list[Any]:
+    """Return selectable models, including Auto/Copilot Fusion when advertised."""
+    model_list = list(models)
+    selectable = [model for model in model_list if _policy_state(model) != "disabled"]
+    has_explicit_auto = any(
+        getattr(model, "id", None) in _AUTO_MODEL_IDS for model in model_list
+    )
+    if not has_explicit_auto and auto_available(auto):
+        selectable.insert(0, AutoModel())
+    return selectable
+
+
+def has_auto_model(models: Iterable[Any], *, auto: Any = None) -> bool:
+    """Return whether Auto / Copilot Fusion is selectable for the catalog."""
+    return any(
+        getattr(model, "id", None) in _AUTO_MODEL_IDS
+        for model in selectable_models(models, auto=auto)
+    )
+
+
+def model_label(model: Any) -> str:
+    """Format a model choice label without depending on SDK branding stability."""
+    model_id = getattr(model, "id", "")
+    raw_name = getattr(model, "name", None)
+    if model_id in _AUTO_MODEL_IDS:
+        if not raw_name or (
+            isinstance(raw_name, str) and raw_name.strip().casefold() == "auto"
+        ):
+            label = AUTO_MODEL_LABEL
+        else:
+            label = raw_name
+    else:
+        label = raw_name or model_id
+    multiplier = model_multiplier(model)
+    return f"{label} ({multiplier:g}x)" if multiplier is not None else label
 
 
 def supports_vision(model: Any) -> bool:
@@ -127,6 +190,8 @@ def find_fallback_model(
     model_id: str, models: Sequence[Any], *, max_multiplier: float | None = None
 ) -> str | None:
     """Choose the closest same-family version within the known billing limit."""
+    if model_id in _AUTO_MODEL_IDS:
+        return None
     if max_multiplier is None:
         max_multiplier = model_billing(model_id, models)["multiplier"]
     family = model_family(model_id)
@@ -134,6 +199,7 @@ def find_fallback_model(
         model.id
         for model in selectable_models(models)
         if model.id != model_id
+        and model.id not in _AUTO_MODEL_IDS
         and model_family(model.id) == family
         and (
             max_multiplier is None
@@ -156,10 +222,14 @@ def find_fallback_model(
 
 
 def resolve_model(
-    model_id: str, models: Sequence[Any], *, max_multiplier: float | None = None
+    model_id: str,
+    models: Sequence[Any],
+    *,
+    max_multiplier: float | None = None,
+    auto: Any = None,
 ) -> ModelResolution:
     """Use the configured model, a same-family fallback, or no model."""
-    if any(model.id == model_id for model in selectable_models(models)):
+    if any(model.id == model_id for model in selectable_models(models, auto=auto)):
         return ModelResolution(model_id, model_id)
     fallback = find_fallback_model(model_id, models, max_multiplier=max_multiplier)
     return ModelResolution(

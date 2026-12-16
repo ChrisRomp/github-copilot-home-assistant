@@ -13,6 +13,7 @@ from .const import (
     IMAGE_HOST_BUDGET_VERIFIED,
     IMAGE_INPUT_VERIFIED,
 )
+from .models import has_auto_model
 from .spook_tools import registered_spook_api
 
 if TYPE_CHECKING:
@@ -52,6 +53,10 @@ async def async_get_config_entry_diagnostics(
             else None
         ),
         "ai_task_timeout": entry.options.get("ai_task_timeout", 180),
+        "auto_model_available": has_auto_model(
+            getattr(runtime, "_models", None) or (),
+            auto=getattr(runtime, "auto_metadata", None),
+        ),
         "image_input_verified": IMAGE_INPUT_VERIFIED,
         "image_generation_verified": IMAGE_GENERATION_VERIFIED,
         "image_host_budget_verified": IMAGE_HOST_BUDGET_VERIFIED,

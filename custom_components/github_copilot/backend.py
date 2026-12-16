@@ -58,6 +58,7 @@ from .cleanup import async_wait_cleanup
 from .const import (
     AI_TASK_SYSTEM_PROMPT,
     AUTH_METHOD_PAT,
+    AUTO_MODEL_ID,
     CAPABILITIES_SYSTEM_PROMPT,
     CONF_AI_TASK_MODEL,
     CONF_AI_TASK_MODEL_BILLING,
@@ -254,6 +255,7 @@ class ConversationBackend:
         *,
         access_token_getter: Callable[[], Awaitable[str]],
         image_model_getter: Callable[[], Any | None] | None = None,
+        auto_metadata_getter: Callable[[], Any | None] | None = None,
         force_stop: Callable[[], Awaitable[None]] | None = None,
         on_runtime_failure: Callable[[bool], None] | None = None,
         memory: MemoryManager | None = None,
@@ -265,6 +267,7 @@ class ConversationBackend:
         self._access_token_getter = access_token_getter
         self._model_lister = model_lister
         self._image_model_getter = image_model_getter
+        self._auto_metadata_getter = auto_metadata_getter
         self._force_stop = force_stop or self._async_force_client
         self._on_runtime_failure = on_runtime_failure
         self.memory = memory
@@ -2042,8 +2045,18 @@ class ConversationBackend:
         }
         # Discovery can briefly advertise a model the inference API just rejected.
         models = [model for model in models if model.id not in self._rejected_models]
-        self._available_model_ids = {model.id for model in selectable_models(models)}
-        self._catalog = {model.id: model for model in selectable_models(models)}
+        effective_auto = (
+            None
+            if AUTO_MODEL_ID in self._rejected_models
+            else (
+                self._auto_metadata_getter()
+                if self._auto_metadata_getter is not None
+                else None
+            )
+        )
+        available = selectable_models(models, auto=effective_auto)
+        self._available_model_ids = {model.id for model in available}
+        self._catalog = {model.id: model for model in available}
         self._model_catalog_loaded = True
 
         budget = model_budget(
@@ -2052,7 +2065,9 @@ class ConversationBackend:
                 CONF_AI_TASK_MODEL_BILLING if task_mode else CONF_MODEL_BILLING, {}
             ),
         )
-        resolution = resolve_model(configured, models, max_multiplier=budget)
+        resolution = resolve_model(
+            configured, models, max_multiplier=budget, auto=effective_auto
+        )
         vision_resolution: ModelResolution | None = None
         if task_mode or require_vision:
             vision_resolution = resolve_model(
