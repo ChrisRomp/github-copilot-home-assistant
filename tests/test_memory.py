@@ -5,7 +5,7 @@ import json
 import threading
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from homeassistant.core import CoreState, HomeAssistant
@@ -234,21 +234,28 @@ async def test_corrupt_storage_is_preserved_and_reported(memory, fault, caplog):
     assert not path.exists()
 
 
-async def test_real_store_swallowed_write_error_is_not_success(
-    memory, monkeypatch, caplog
-):
+async def test_real_store_write_error_is_not_success(memory, monkeypatch, caplog):
     original = (await save(memory))["snapshot"]
-
-    def fail(*args, **kwargs):
-        raise WriteError("Permission denied")
-
+    fail = Mock(side_effect=WriteError("Permission denied"))
     monkeypatch.setattr(ha_storage, "write_utf8_file_atomic", fail)
     result = await save(memory, "SECRET_NEW_FACT", revision=1)
-    assert "Error writing config" in caplog.text  # HA swallowed the actual WriteError.
+    fail.assert_called_once()
     assert result["status"] == "persistence_failure"
     assert await memory.async_snapshot() == original
     assert "SECRET_NEW_FACT" not in caplog.text
     assert "Warm reading lights" not in caplog.text
+
+
+async def test_swallowed_store_write_error_is_not_success(memory, monkeypatch):
+    original = (await save(memory))["snapshot"]
+    save_without_writing = AsyncMock()
+    monkeypatch.setattr(memory.store, "async_save", save_without_writing)
+
+    result = await save(memory, "Another fact", revision=1)
+
+    save_without_writing.assert_awaited_once()
+    assert result["status"] == "persistence_failure"
+    assert await memory.async_snapshot() == original
 
 
 async def test_unreadable_storage_and_unverified_commit_fail_closed(

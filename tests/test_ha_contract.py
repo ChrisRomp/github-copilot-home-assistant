@@ -1203,8 +1203,8 @@ async def test_real_administrator_tools_read_logs_and_call_actions(
         assert write_calls == (["admin", "assist"] if device_control else ["admin"])
 
         user.is_admin = False
-        deltas.clear()
         chat.async_add_user_content(conversation.UserContent(content="Hello again."))
+        deltas.clear()
         result = await entity._async_handle_message(user_input, chat)
         expected = "Which room?" if question else "Done."
         assert result.response.speech["plain"]["speech"] == expected
