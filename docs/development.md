@@ -62,7 +62,8 @@ bash .github/scripts/fetch_spook.sh "$(bash .github/scripts/fetch_spook.sh lates
 HA_COPILOT_HA_TESTS=1 HA_COPILOT_SPOOK_SRC="$spook" python -m pytest -q -rs
 ```
 
-Without `HA_COPILOT_SPOOK_SRC`, the Spook contracts skip.
+Without `HA_COPILOT_SPOOK_SRC`, the Spook contracts skip. If the watch cannot
+download Spook, the run fails but no compatibility issue is opened.
 
 A passing beta never changes the supported range or the CI matrix; widening
 them stays a deliberate change.

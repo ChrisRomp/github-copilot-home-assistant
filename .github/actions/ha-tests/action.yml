@@ -50,7 +50,9 @@ runs:
       env:
         SPOOK: ${{ inputs.spook }}
         SPOOK_OLDEST: ${{ inputs.spook-oldest }}
+        PHASE_FILE: ${{ inputs.phase-file }}
       run: |
+        if [ -n "$PHASE_FILE" ]; then echo fetch > "$PHASE_FILE"; fi
         if [ "$SPOOK" = latest ]; then
           SPOOK=$(bash .github/scripts/fetch_spook.sh latest)
         fi

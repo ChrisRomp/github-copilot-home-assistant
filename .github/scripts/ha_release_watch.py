@@ -54,6 +54,8 @@ PYTHON_RE = re.compile(r"^3\.\d{1,2}$")
 MARKER_RE = re.compile(r"<!-- ha-compat:state (\{.*?\}) -->")
 TEST_ID_FINGERPRINT = re.compile(r"^testid-[0-9a-f]{16}-[0-9]+$")
 PHASES = ("install", "lint", "test")
+# Downloading test sources; never a compatibility failure.
+FETCH_PHASE = "fetch"
 PHASE_LABELS = {"install": "dependency install", "lint": "lint", "test": "tests"}
 OUTCOMES = ("success", "failure", "skipped", "cancelled")
 MAX_FAILING_TESTS = 50
@@ -1036,6 +1038,11 @@ def cmd_result(args: argparse.Namespace) -> None:
     phase = None
     if args.phase_file and Path(args.phase_file).is_file():
         phase = Path(args.phase_file).read_text().strip() or None
+    if args.outcome == "failure" and phase == FETCH_PHASE:
+        # A failed download says nothing about Home Assistant, so the run stays
+        # red but no compatibility issue is opened, updated or closed.
+        print("::warning::Could not download Spook; the tests did not run.")
+        args.outcome = "skipped"
     data = {
         "version": args.version,
         "sha": args.sha,
