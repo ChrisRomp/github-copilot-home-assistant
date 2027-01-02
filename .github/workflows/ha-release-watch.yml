@@ -34,10 +34,16 @@ jobs:
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
       default-branch: ${{ steps.select.outputs.default-branch }}
+      spook: ${{ steps.spook.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Part of the pass key below, so a new Spook release is tested too.
+      - id: spook
+        run: |
+          tag=$(bash .github/scripts/fetch_spook.sh latest)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
       - id: select
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -73,10 +79,10 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ha-watch-pass
-          key: ha-watch-pass-${{ matrix.version }}-${{ github.sha }}
+          key: ha-watch-pass-${{ matrix.version }}-${{ needs.discover.outputs.spook }}-${{ github.sha }}
           lookup-only: true
       - if: steps.passed.outputs.cache-hit == 'true'
-        run: echo "Home Assistant ${{ matrix.version }} already passed on this commit."
+        run: echo "Home Assistant ${{ matrix.version }} already passed on this commit with this Spook release."
       - if: steps.passed.outputs.cache-hit != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -88,6 +94,7 @@ jobs:
         with:
           homeassistant: ${{ matrix.version }}
           mode: watch
+          spook: ${{ needs.discover.outputs.spook }}
           lint: "false"
           junit-xml: ${{ runner.temp }}/junit.xml
           phase-file: ${{ runner.temp }}/phase
@@ -97,7 +104,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ha-watch-pass
-          key: ha-watch-pass-${{ matrix.version }}-${{ github.sha }}
+          key: ha-watch-pass-${{ matrix.version }}-${{ needs.discover.outputs.spook }}-${{ github.sha }}
       - name: Record result
         if: always()
         env:

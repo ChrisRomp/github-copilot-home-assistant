@@ -494,8 +494,15 @@ def render_body(state: dict[str, Any], run_url: str, workflow_url: str) -> str:
         "",
         "```sh",
         f"python .github/scripts/ha_release_watch.py install --mode watch {latest}",
-        "HA_COPILOT_HA_TESTS=1 python -m pytest -q -rs",
+        'spook="$(mktemp -d)"',
+        "bash .github/scripts/fetch_spook.sh \\",
+        '  "$(bash .github/scripts/fetch_spook.sh latest)" "$spook"',
+        'HA_COPILOT_HA_TESTS=1 HA_COPILOT_SPOOK_SRC="$spook" python -m pytest -q -rs',
         "```",
+        "",
+        "The Spook contracts skip without `HA_COPILOT_SPOOK_SRC`. The watch tests "
+        "the newest Spook release, so check whether Spook or Home Assistant "
+        "changed.",
         "",
         "Watch mode installs this Home Assistant version even when it is outside "
         "the supported range in `pyproject.toml`.",

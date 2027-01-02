@@ -45,8 +45,8 @@ through the shared `.github/actions/ha-tests` action.
 the latest stable Home Assistant release. It also tests the newest beta or
 release candidate when that beta is for a newer month, such as `2026.12.0b0`
 before 2026.12.0 ships. Older month lines are covered only by the CI matrix.
-A release that already passed on the current default-branch commit is skipped
-unless it has an open failure issue. Run the workflow manually to test one
+A release that already passed on the current default-branch commit with the
+newest Spook release is skipped unless it has an open failure issue. Run the workflow manually to test one
 exact version or to force a retest. Manual runs on other branches can test changes
 without updating compatibility issues or contacting Copilot.
 
@@ -57,8 +57,12 @@ a watch failure locally in a new Python virtual environment:
 
 ```sh
 python .github/scripts/ha_release_watch.py install --mode watch 2026.12.0b0
-HA_COPILOT_HA_TESTS=1 python -m pytest -q -rs
+spook="$(mktemp -d)"
+bash .github/scripts/fetch_spook.sh "$(bash .github/scripts/fetch_spook.sh latest)" "$spook"
+HA_COPILOT_HA_TESTS=1 HA_COPILOT_SPOOK_SRC="$spook" python -m pytest -q -rs
 ```
+
+Without `HA_COPILOT_SPOOK_SRC`, the Spook contracts skip.
 
 A passing beta never changes the supported range or the CI matrix; widening
 them stays a deliberate change.
@@ -536,9 +540,15 @@ calls the owning instance.
   Spook's own `_async_refusal` accepts. Ten Supervisor-only tools require
   `aiohasupervisor` and are not loaded in this test environment; unexpected
   import failures fail the test, and at least 200 tools must load. The native
-  tool-search contract also runs with Spook names. CI fetches the
-  `SPOOK_COMMIT` in `.github/workflows/validate.yml` and runs this check; change
-  the commit to test a newer Spook.
+  tool-search contract also runs with Spook names. The shared
+  `.github/actions/ha-tests` action fetches the newest stable Spook release, so
+  both the validation workflow and the HA release watch check what users will
+  update to. A new Spook release can therefore fail CI without a change here.
+  The validation workflow also runs these tests with Spook 6.0.0, the first
+  release with an AI API of its own. Raise `spook-oldest` in `validate.yml` only
+  when dropping support for a Spook release on purpose, or when that release
+  does not support an HA version in the matrix. Spook before 6.2.2 does not load
+  on HA 2027.1.
 
 ### Remote MCP tools
 
