@@ -311,7 +311,7 @@ async def async_mcp_bindings(
                 ):
                     raise ValueError("Tool parameters must be an object schema.")
                 schema_bytes = _json_size(parameters)
-            except (TypeError, ValueError):
+            except Exception:  # noqa: BLE001 - one bad schema must not block the turn
                 rejected.add(sdk_name)
                 continue
             description = mcp_description(api, tool, read_only)

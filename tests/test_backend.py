@@ -6029,12 +6029,127 @@ async def test_other_tool_set_guidance_is_read_on_demand_and_bounded(
     }
     assert content["KNX"] == "KNX guidance"
     assert "[Incomplete:" in content["MQTT"]
-    assert len(json.dumps(content)) < 9_000
+    assert len(json.dumps(tool_payload(results["get_context"]))) < 8_200
     assert "KNX guidance" not in session_prompt(setup)
 
     set_caller(setup, is_admin=False)
     _, results = await call_tools(setup, [context], lambda: turn(setup))
     assert "KNX" not in results["get_context"].text_result_for_llm
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("count", [1, 20, 60, 100, 512])
+@pytest.mark.parametrize(
+    "prompt", ["", "short", "\x01" * 20_000, "é" * 5_000], ids=["none", "s", "x", "e"]
+)
+def test_other_guidance_result_never_exceeds_its_limit(
+    setup, monkeypatch, count, prompt
+):
+    module = sys.modules["custom_components.github_copilot.other_apis"]
+    apis = [other_api(f"set{index:03}", "N" * 80) for index in range(count)]
+    for api in apis:
+        api.instance.api_prompt = prompt
+    register_apis(setup, monkeypatch, *apis)
+    tools = module.OtherTools(
+        [SimpleNamespace(api=api, instance=api.instance) for api in apis]
+    )
+
+    result = module.other_context_result(
+        setup.backend.hass, {"llm_apis_all": True}, tools, module.OTHER_ADMIN
+    )
+
+    assert len(json.dumps(result).encode()) <= module.OTHER_API_MAX_PROMPT
+    assert result["content"]
+    assert all(
+        item["guidance"] == prompt or item["guidance"].endswith("limit.]")
+        for item in result["content"]
+    )
+    # A set without room is reported, never dropped silently.
+    assert ("notice" in result) is (len(result["content"]) < count)
+
+
+@pytest.mark.parametrize("limit", ["OTHER_API_MAX_INSPECTED", "OTHER_API_MAX_TOOLS"])
+async def test_other_tool_sets_stop_loading_once_a_limit_is_reached(
+    setup, monkeypatch, limit
+):
+    module = sys.modules["custom_components.github_copilot.other_apis"]
+    monkeypatch.setattr(module, limit, 5)
+    first = other_api("a", "A", [mcp_tool(f"a{i}", read_only=True) for i in range(5)])
+    second = other_api("b", "B", [mcp_tool("b", read_only=True)])
+    second.async_get_api_instance = AsyncMock(return_value=second.instance)
+    use_other_apis(setup, monkeypatch, first, second, llm_apis_all=True)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert other_names(observed) == {f"a{index}" for index in range(5)}
+    second.async_get_api_instance.assert_not_awaited()
+    sent = setup.session.send_and_wait.await_args.args[0]
+    assert "1 selected integration tool set(s) were not fully loaded" in sent
+    assert "were skipped" not in sent
+    await assert_clean(setup)
+
+
+async def test_other_tool_inspection_reads_one_tool_past_the_budget(setup, monkeypatch):
+    module = sys.modules["custom_components.github_copilot.other_apis"]
+    monkeypatch.setattr(module, "OTHER_API_MAX_INSPECTED", 5)
+    read = []
+
+    class Catalog:
+        def __iter__(self):
+            for index in range(1_000):
+                read.append(index)
+                yield mcp_tool(f"tool{index}", read_only=True)
+
+    api = other_api()
+    api.instance.tools = Catalog()
+    use_other_apis(setup, monkeypatch, api, llm_apis=["mqtt"])
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert other_names(observed) == {f"tool{index}" for index in range(5)}
+    assert len(read) == 6
+    sent = setup.session.send_and_wait.await_args.args[0]
+    assert "1 selected integration tool set(s) were not fully loaded" in sent
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("source", ["other", "mcp", "spook"])
+async def test_a_schema_that_raises_skips_only_its_tool(setup, monkeypatch, source):
+    raised = []
+
+    def broken(value):
+        return value
+
+    def serializer(value):
+        if value is broken:
+            raised.append(value)
+            raise RuntimeError("private")
+        return probatio.UNSUPPORTED
+
+    good, bad = (
+        spook_tool(name) if source == "spook" else mcp_tool(name, read_only=True)
+        for name in ("good", "bad")
+    )
+    bad.parameters = vol.Schema({vol.Optional("query"): broken})
+    if source == "other":
+        api = other_api(tools=[bad, good])
+        use_other_apis(setup, monkeypatch, api, llm_apis=["mqtt"])
+    elif source == "mcp":
+        api = mcp_api(tools=[bad, good])
+        register_apis(setup, monkeypatch, api)
+        select_mcp(setup, "mcp-notes")
+    else:
+        api = spook_api([bad, good])
+        enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+    api.instance.custom_serializer = serializer
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    names = [tool.name for tool in observed]
+    assert raised
+    assert any(name.endswith("_good") for name in names)
+    assert not any(name.endswith("_bad") for name in names)
     await assert_clean(setup)
 
 

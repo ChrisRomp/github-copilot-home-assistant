@@ -70,7 +70,7 @@ SPOOK_MAX_DESCRIPTION = 8_192  # UTF-8 bytes; oversized descriptions are skipped
 # Tool sets that other integrations register. The SDK defers large ones.
 OTHER_API_MAX_TOOLS = 512
 OTHER_API_MAX_INSPECTED = 1024
-OTHER_API_MAX_PROMPT = 8_000  # serialized bytes, shared by all tool sets
+OTHER_API_MAX_PROMPT = 8_000  # serialized bytes of the whole guidance result
 OTHER_API_MAX_SCHEMA_BYTES = 16_000
 OTHER_API_MAX_DESCRIPTION = 8_192  # UTF-8 bytes; oversized descriptions are skipped.
 OTHER_API_MAX_DEFINITION_BYTES = 1_000_000

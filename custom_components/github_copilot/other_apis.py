@@ -22,6 +22,7 @@ import re
 from collections import Counter
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 import probatio
@@ -62,6 +63,10 @@ TOOL_FAILED = "The tool reported an error." + MAY_HAVE_COMPLETED
 PROMPT_TRUNCATED = (
     "\n[Incomplete: this guidance was cut because it exceeds the integration's limit.]"
 )
+PROMPTS_OMITTED = (
+    "Incomplete: guidance for some tool sets is missing because it exceeds the "
+    "integration's limit."
+)
 _UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_-]")
 _UNSAFE_LABEL = re.compile(r"[^\w -]")
 _MAX_LABEL = 64
@@ -88,6 +93,7 @@ class OtherTools:
     bindings: list[OtherToolBinding] = field(default_factory=list)
     unavailable: int = 0
     skipped: int = 0
+    incomplete: int = 0
 
 
 def registered_other_apis(hass: HomeAssistant) -> dict[str, Any]:
@@ -162,11 +168,11 @@ def _label(value: Any) -> str:
 def _binding(api: Any, instance: Any, tool: Any) -> OtherToolBinding | None:
     """Convert one tool, or return None when the SDK could not take it."""
     name = str(tool.name)
-    description = (
-        f'Tool from the "{_label(api.name)}" tool set in Home Assistant. '
-        f"{tool.description or name}"
-    )
     try:
+        description = (
+            f'Tool from the "{_label(api.name)}" tool set in Home Assistant. '
+            f"{tool.description or name}"
+        )
         if len(description.encode()) > OTHER_API_MAX_DESCRIPTION:
             return None
         parameters = convert_tool_schema(
@@ -175,7 +181,7 @@ def _binding(api: Any, instance: Any, tool: Any) -> OtherToolBinding | None:
         if not isinstance(parameters, dict) or parameters.get("type") != "object":
             return None
         schema_bytes = len(json.dumps(parameters, default=str).encode())
-    except (TypeError, ValueError):
+    except Exception:  # noqa: BLE001 - schemas and serializers run integration code
         return None
     if schema_bytes > OTHER_API_MAX_SCHEMA_BYTES:
         return None
@@ -208,16 +214,23 @@ async def async_other_tools(
     apis = registered_other_apis(hass)
     unavailable = len(set(selected_other_apis(options)) - apis.keys())
     bindings: list[OtherToolBinding] = []
-    inspected = skipped = definition_bytes = 0
+    inspected = skipped = incomplete = definition_bytes = 0
     for api_id, api in sorted(apis.items()):
         if not other_api_selected(api_id, options) or not other_api_allowed(
             api, access
         ):
             continue
+        if inspected >= OTHER_API_MAX_INSPECTED or len(bindings) >= OTHER_API_MAX_TOOLS:
+            # The shared budget is spent; do not load this catalog.
+            incomplete += 1
+            continue
         try:
             # HA repeats its own administrator check here.
             instance = await llm.async_get_api(hass, api_id, llm_context)
-            tools = list(instance.tools)
+            # One past the budget, so a set that exceeds it is still reported.
+            tools = list(
+                islice(instance.tools, OTHER_API_MAX_INSPECTED - inspected + 1)
+            )
         except Exception as err:  # noqa: BLE001 - one bad API must not block the turn
             _LOGGER.debug(
                 "Could not load an LLM API's tools: category=%s", type(err).__name__
@@ -227,14 +240,13 @@ async def async_other_tools(
         # HA dispatches by name to the first match, so a repeated name is ambiguous.
         counts = Counter(str(tool.name) for tool in tools)
         for tool in tools:
-            if (
-                counts[str(tool.name)] > 1
-                or len(bindings) >= OTHER_API_MAX_TOOLS
-                or inspected >= OTHER_API_MAX_INSPECTED
-            ):
+            if inspected >= OTHER_API_MAX_INSPECTED:
+                incomplete += 1
+                break
+            inspected += 1
+            if counts[str(tool.name)] > 1 or len(bindings) >= OTHER_API_MAX_TOOLS:
                 skipped += 1
                 continue
-            inspected += 1
             binding = _binding(api, instance, tool)
             if (
                 binding is None
@@ -245,7 +257,7 @@ async def async_other_tools(
                 continue
             definition_bytes += binding.definition_bytes
             bindings.append(binding)
-    return OtherTools(bindings, unavailable, skipped)
+    return OtherTools(bindings, unavailable, skipped, incomplete)
 
 
 def other_request_notice(tools: OtherTools) -> str:
@@ -260,6 +272,11 @@ def other_request_notice(tools: OtherTools) -> str:
         parts.append(
             f"{tools.skipped} tool(s) from other integrations were skipped because "
             "they are unsupported or exceed the integration's limits."
+        )
+    if tools.incomplete:
+        parts.append(
+            f"{tools.incomplete} selected integration tool set(s) were not fully "
+            "loaded because there are too many tools."
         )
     if not parts:
         return ""
@@ -283,10 +300,31 @@ def _binding_error(
     return None
 
 
+def _guidance(instance: Any, limit: int) -> dict[str, str] | None:
+    """Fit one API's guidance, label and marker into `limit` serialized bytes."""
+    label = _label(instance.api.name)
+    text = str(getattr(instance, "api_prompt", "") or "")
+    cut = len(text)
+    while True:
+        guidance = text if cut == len(text) else text[:cut] + PROMPT_TRUNCATED
+        entry = {"tool_set": label, "guidance": guidance}
+        size = len(json.dumps(entry).encode())
+        if size <= limit:
+            return entry
+        if cut == 0:
+            return None
+        # Escaping can multiply the size, so shrink in proportion to it.
+        cut = max(0, min(cut - 1, cut * limit // size))
+
+
 def other_context_result(
     hass: HomeAssistant, options: Mapping[str, Any], tools: OtherTools, access: str
 ) -> dict[str, Any]:
-    """Return the guidance of each API still allowed, in equal bounded shares."""
+    """Return the guidance of each API still allowed, within one total size.
+
+    Each API gets an equal share of what is left, so a short text leaves more
+    room for the ones after it.
+    """
     instances = {
         binding.api.id: binding.instance
         for binding in tools.bindings
@@ -294,21 +332,17 @@ def other_context_result(
     }
     if not instances:
         raise HomeAssistantError("No tool set guidance is available.")
-    share = OTHER_API_MAX_PROMPT // len(instances)
-    content = []
-    for instance in instances.values():
-        text = str(getattr(instance, "api_prompt", "") or "")
-        cut = len(text)
-        while len(json.dumps(text[:cut]).encode()) > share:
-            # Escaping can multiply the size, so shrink in proportion to it.
-            cut = min(cut - 1, cut * share // len(json.dumps(text[:cut]).encode()))
-        content.append(
-            {
-                "tool_set": _label(instance.api.name),
-                "guidance": text if cut == len(text) else text[:cut] + PROMPT_TRUNCATED,
-            }
-        )
-    return {"source": OTHER_CONTEXT_SOURCE, "content": content}
+    content: list[dict[str, str]] = []
+    result = {"source": OTHER_CONTEXT_SOURCE, "content": content}
+    notice = {"notice": PROMPTS_OMITTED}
+    left = OTHER_API_MAX_PROMPT - len(json.dumps(result | notice).encode())
+    for index, instance in enumerate(instances.values()):
+        separator = 2  # ", " between entries
+        entry = _guidance(instance, left // (len(instances) - index) - separator)
+        if entry is not None:
+            content.append(entry)
+            left -= len(json.dumps(entry).encode()) + separator
+    return result if len(content) == len(instances) else result | notice
 
 
 async def async_call_other_tool(

@@ -165,7 +165,7 @@ def _binding(tool: Any, instance: Any) -> SpookToolBinding | None:
         if not isinstance(parameters, dict) or parameters.get("type") != "object":
             return None
         schema_bytes = len(json.dumps(parameters, default=str).encode())
-    except (TypeError, ValueError):
+    except Exception:  # noqa: BLE001 - schemas and serializers run integration code
         return None
     description = str(tool.description or "")
     try:

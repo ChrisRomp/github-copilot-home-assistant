@@ -572,8 +572,15 @@ by ID, and MCP and Spook by class, because those have their own options.
   turn. With `llm_apis_all`, only APIs selected by name can be missing.
 - SDK names are `api_<API hash>_<tool hash>_<name>`. Repeated names, unusable
   schemas, and tools over an `OTHER_API_*` limit are skipped, never truncated.
+  Schemas and serializers are integration code, so any exception skips only that
+  tool. The MCP and Spook converters do the same.
+- At most `OTHER_API_MAX_INSPECTED` tools are examined per request, including
+  skipped ones. Once that or `OTHER_API_MAX_TOOLS` is reached, later APIs are not
+  loaded. The notice counts sets that were not fully loaded.
 - Each API's `api_prompt` is read through the `other_apis` section of the context
-  tool as untrusted data. The tool sets share `OTHER_API_MAX_PROMPT`.
+  tool as untrusted data. `OTHER_API_MAX_PROMPT` bounds the whole serialized
+  result, including labels and markers. Cut guidance is marked, and a notice says
+  when some sets had no room at all.
 - A tool that is not annotated as read-only is treated as a write for timeout and
   failure warnings. Errors are logged by category only.
 
