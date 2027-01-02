@@ -199,6 +199,11 @@ control, you can also try a request for a device you exposed to Assist, such as
 Device access depends on your settings; the example response in the screenshot
 does not enable those capabilities.
 
+The same entity list includes [usage and quota sensors](usage.md#usage-and-quota).
+After your test, check the input and output token counts. A missing credit
+amount does not mean the call was free. Account readings refresh separately and
+may not be available for every plan.
+
 ## 6. Add a voice assistant (optional)
 
 GitHub Copilot supplies the **conversation agent**. It does not provide

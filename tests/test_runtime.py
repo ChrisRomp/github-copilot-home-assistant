@@ -407,6 +407,10 @@ async def test_runtime_loads_memory_only_when_enabled_and_closes_before_backend(
     await runtime.async_start()
     assert runtime.memory.async_snapshot.await_count == int(enabled)
     assert sdk_runtime.backend_factory.call_args.kwargs["memory"] is runtime.memory
+    assert (
+        sdk_runtime.backend_factory.call_args.kwargs["usage_handler"]
+        == runtime.usage.on_event
+    )
 
     async def stop():
         assert runtime.memory._closed
@@ -1508,3 +1512,35 @@ async def test_model_catalog_captures_auto_metadata_and_fallback_probe(
     models = await runtime.async_list_models()
     assert models == []
     assert runtime.auto_metadata is parsed.auto
+
+
+async def test_quota_refresh_drained_before_client_stop_and_reload(sdk_runtime):
+    runtime = sdk_runtime.runtime
+    entered = asyncio.Event()
+    drained = asyncio.Event()
+
+    async def hang(*args, **kwargs):
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            drained.set()
+
+    async def stop():
+        assert drained.is_set()
+
+    sdk_runtime.client.rpc.account = SimpleNamespace(get_quota=hang)
+    sdk_runtime.client.stop.side_effect = stop
+    runtime.credentials.async_get_access_token = AsyncMock(return_value="synthetic")
+    await runtime.async_start()
+    try:
+        runtime.usage.async_start()
+        runtime.usage.async_start()
+        await asyncio.wait_for(entered.wait(), 1)
+        runtime.credentials.async_get_access_token.assert_awaited_once()
+    finally:
+        await asyncio.wait_for(runtime.async_stop(), 1)
+    assert drained.is_set()
+    assert runtime.usage.quota is None
+    replacement = sdk_runtime.module.CopilotRuntime(runtime.hass, runtime.entry)
+    assert replacement.usage is not runtime.usage and replacement.usage.quota is None

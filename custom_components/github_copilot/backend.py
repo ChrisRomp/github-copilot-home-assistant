@@ -275,6 +275,7 @@ class ConversationBackend:
         auto_metadata_getter: Callable[[], Any | None] | None = None,
         force_stop: Callable[[], Awaitable[None]] | None = None,
         on_runtime_failure: Callable[[bool], None] | None = None,
+        usage_handler: Callable[[Any], None] | None = None,
         memory: MemoryManager | None = None,
     ) -> None:
         self.hass = hass
@@ -287,6 +288,7 @@ class ConversationBackend:
         self._auto_metadata_getter = auto_metadata_getter
         self._force_stop = force_stop or self._async_force_client
         self._on_runtime_failure = on_runtime_failure
+        self._usage_handler = usage_handler
         self.memory = memory
         self._force_stop_task: asyncio.Task[None] | None = None
         self._stop_unconfirmed = False
@@ -2057,6 +2059,9 @@ class ConversationBackend:
             raise
         if task_request is not None:
             task_request.session = session
+        # Subscribe once per session, outside the turn's main-agent filter.
+        if self._usage_handler is not None:
+            session.on(self._usage_handler)
         return session
 
     async def async_check_model(self) -> None:

@@ -708,6 +708,40 @@ tools; caller access is rechecked on every call instead.
 - Cached sessions receive a new tool list through `set_tools` on each turn, so a
   changed server tool list does not need a new session key.
 
+## Usage and quota sensors
+
+`runtime.py` owns one `UsageMonitor` per entry. `backend.py` subscribes once
+per SDK session (including disposable tasks), outside the main-agent filter.
+Count only live `assistant.usage` events, not session metrics, checkpoints or
+shutdown totals. `decisions.py` forwards `DecisionsAskResult.usage` separately.
+Input/output are the reported totals; never add cache or reasoning fields again.
+Only sanitized deltas reach the dispatcher. `sensor.py` uses `RestoreSensor`
+for these totals, not for account snapshots.
+
+The pinned SDK's `copilot/_generated/rpc.py` documents the scale on
+`TokenPriceUnit.NANO_AIU`: divide nano-AIU by 1,000,000,000 for AI credits.
+Use `copilot_usage.total_nano_aiu` with `ai_credits_status`, never `cost`,
+model prices or a missing-value default. Recheck this contract on SDK upgrades.
+
+The first enabled quota sensor starts a single entry background worker. Each
+read has a 15-second budget including credential acquisition. Pass the entry's
+access token explicitly to `account.get_quota`; only `premium_interactions`
+provides the displayed `used_requests`, `remaining_percentage` and `reset_date`.
+`is_unlimited_entitlement` takes precedence over the entitlement count. Only a
+matching Copilot `session.quota_observation` supplies an explicit unit or an
+additional unlimited indication. Admission balances are not post-call usage.
+A changed unit or unlimited indication triggers one new read instead of
+relabeling the old one. Discard unit hints when the reset moves by a day or
+more; a missing reset is not a renewal. No quota read can create a Repair,
+retry a turn or initiate reauth. The runtime drains the worker before SDK stop.
+
+For a live check, compare **Account usage** and its unit with GitHub's billing
+view for the same account and period before and after one isolated conversation.
+Wait for the next poll and allow for provider aggregation. Verify that
+`used_requests` actually tracks credits on credit plans, that a matching unit
+observation arrives, and that the reported reset and percentage match GitHub.
+Do not log SDK payloads or credentials.
+
 ## AI Task boundaries
 
 `ai_task.py` adapts HA's task contract without overriding final HA methods.

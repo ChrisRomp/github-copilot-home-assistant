@@ -152,6 +152,16 @@
       "mcp_server_changed": "An MCP server was removed and set up again while this form was open. Select it again, then save."
     }
   },
+  "entity": {
+    "sensor": {
+      "input_tokens": { "name": "GitHub Copilot input tokens" },
+      "output_tokens": { "name": "GitHub Copilot output tokens" },
+      "ai_credits": { "name": "GitHub Copilot reported AI credits" },
+      "quota_used": { "name": "GitHub Copilot account usage" },
+      "quota_remaining": { "name": "GitHub Copilot account allowance remaining" },
+      "quota_reset": { "name": "GitHub Copilot account quota reset" }
+    }
+  },
   "issues": {
     "memory_cleanup_failed": {
       "title": "GitHub Copilot shared memories could not be deleted",

@@ -18,6 +18,7 @@ from copilot.rpc import (
     DecisionProbability,
     DecisionQuestionKind,
     DecisionsAskResult,
+    DecisionUsage,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -358,9 +359,11 @@ async def test_async_evaluate_decision_clamps_timeout_and_clears_quota():
             ],
             latency_ms=12,
             model="decision-v1",
+            usage=DecisionUsage(input_tokens=5, output_tokens=2),
         )
     )
     runtime = _mock_runtime(ask_mock=ask_mock, timeout=180)
+    runtime.usage = Mock()
     task = ai_task.EvaluationTask(
         name="Check",
         state="ok",
@@ -369,6 +372,7 @@ async def test_async_evaluate_decision_clamps_timeout_and_clears_quota():
     result = await async_evaluate_decision(runtime, task)
     assert result.answers["q"] == ai_task.NoulAnswer(noul=0.9)
     called_request = ask_mock.await_args.args[0]
+    runtime.usage.async_record.assert_called_once_with(ask_mock.return_value.usage)
     assert called_request.timeout_ms == 30_000
     assert 0.05 <= ask_mock.await_args.kwargs["timeout"] <= 30.0
     runtime.backend._clear_quota_issue.assert_called_once()

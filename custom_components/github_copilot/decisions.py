@@ -745,6 +745,8 @@ async def async_evaluate_decision(
             _DECISION_ERROR_MESSAGES[DecisionErrorKind.TIMEOUT]
         ) from None
 
+    if result.usage is not None:
+        runtime.usage.async_record(result.usage)
     try:
         parsed = parse_decision_result(task, result, choice_key_maps)
     except (TypeError, ValueError, OverflowError):

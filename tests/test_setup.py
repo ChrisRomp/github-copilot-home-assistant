@@ -78,7 +78,7 @@ async def test_successful_setup_registers_shutdown_and_unload_cleanup(setup_entr
     assert setup.hass.data[DOMAIN]["entry"] is setup.runtime
     setup.runtime.async_start.assert_awaited_once()
     setup.hass.config_entries.async_forward_entry_setups.assert_awaited_once_with(
-        setup.entry, ["conversation", "ai_task"]
+        setup.entry, ["conversation", "ai_task", "sensor"]
     )
     assert setup.hass.bus.async_listen_once.call_count == 2
     assert all(
@@ -91,6 +91,9 @@ async def test_successful_setup_registers_shutdown_and_unload_cleanup(setup_entr
     setup.runtime.async_stop.assert_not_awaited()
 
     assert await async_unload_entry(setup.hass, setup.entry)
+    setup.hass.config_entries.async_unload_platforms.assert_awaited_once_with(
+        setup.entry, ["conversation", "ai_task", "sensor"]
+    )
     setup.runtime.async_stop.assert_awaited_once()
     assert DOMAIN not in setup.hass.data
 
