@@ -574,6 +574,11 @@ by ID, and MCP and Spook by class, because those have their own options.
   schemas, and tools over an `OTHER_API_*` limit are skipped, never truncated.
   Schemas and serializers are integration code, so any exception skips only that
   tool. The MCP and Spook converters do the same.
+- Loading runs before the request timeout starts, so it has its own limits.
+  `TOOL_SET_LOAD_TIMEOUT_SECONDS` applies to each MCP server, to Spook, and to each
+  other tool set. `TOOL_SETS_LOAD_TIMEOUT_SECONDS` applies to all MCP servers
+  together, and separately to all other tool sets together. A set that times out
+  counts as unavailable. Sets that load without waiting still load afterwards.
 - At most `OTHER_API_MAX_INSPECTED` tools are examined per request, including
   skipped ones. Once that or `OTHER_API_MAX_TOOLS` is reached, later APIs are not
   loaded. The notice counts sets that were not fully loaded.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -31,6 +32,8 @@ from .const import (
     MCP_MAX_RESULT_BYTES,
     MCP_MAX_SCHEMA_BYTES,
     MCP_MAX_TOOLS,
+    TOOL_SET_LOAD_TIMEOUT_SECONDS,
+    TOOL_SETS_LOAD_TIMEOUT_SECONDS,
 )
 from .history import satellite_registry_id
 from .schema import convert_tool_schema
@@ -265,6 +268,8 @@ async def async_mcp_bindings(
     definition_bytes = 0
     inspected = 0
     rejected: set[str] = set()
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TOOL_SETS_LOAD_TIMEOUT_SECONDS
     for api_id in selected:
         api = apis.get(api_id)
         if api is None or not mcp_api_granted(api, options):
@@ -275,7 +280,11 @@ async def async_mcp_bindings(
             rejected.add(f"inspection-limit:{api_id}")
             continue
         try:
-            instance = await api.async_get_api_instance(llm_context)
+            # Past the deadline, servers that load without waiting still load.
+            async with asyncio.timeout_at(
+                min(deadline, loop.time() + TOOL_SET_LOAD_TIMEOUT_SECONDS)
+            ):
+                instance = await api.async_get_api_instance(llm_context)
         except Exception:  # noqa: BLE001 - one bad server must not block the turn
             unavailable += 1
             continue

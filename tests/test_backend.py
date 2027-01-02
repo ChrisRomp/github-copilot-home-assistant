@@ -6153,6 +6153,55 @@ async def test_a_schema_that_raises_skips_only_its_tool(setup, monkeypatch, sour
     await assert_clean(setup)
 
 
+@pytest.mark.parametrize(
+    ("source", "module_name"),
+    [("other", "other_apis"), ("mcp", "mcp_tools"), ("spook", "spook_tools")],
+)
+async def test_a_tool_set_that_never_loads_does_not_block_the_turn(
+    setup, monkeypatch, source, module_name
+):
+    module = sys.modules[f"custom_components.github_copilot.{module_name}"]
+    monkeypatch.setattr(module, "TOOL_SET_LOAD_TIMEOUT_SECONDS", 0.02)
+    if source != "spook":
+        # Two stuck sets use up the total, and the third still loads.
+        monkeypatch.setattr(module, "TOOL_SETS_LOAD_TIMEOUT_SECONDS", 0.03)
+    cancelled = []
+
+    async def never(*args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+
+    tools = [mcp_tool("good", read_only=True)]
+    if source == "other":
+        apis = [other_api(api_id, api_id, tools) for api_id in ("a", "b", "c")]
+        use_other_apis(setup, monkeypatch, *apis, llm_apis_all=True)
+        notice = "2 selected integration tool set(s) are unavailable"
+    elif source == "mcp":
+        apis = [mcp_api(f"mcp-{name}", name, tools) for name in ("a", "b", "c")]
+        register_apis(setup, monkeypatch, *apis)
+        select_mcp(setup, *(api.id for api in apis))
+        notice = "2 selected MCP server(s)"
+    else:
+        apis = [spook_api([spook_tool("good")])]
+        enable_spook(setup, monkeypatch, *apis)
+        notice = "Spook"
+    set_caller(setup, is_admin=True)
+    stuck = apis[:2]
+    for api in stuck:
+        api.async_get_api_instance = never
+
+    async with asyncio.timeout(5):
+        observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    good = [tool.name for tool in observed if tool.name.endswith("_good")]
+    assert len(good) == len(apis) - len(stuck)
+    assert len(cancelled) == len(stuck)
+    assert notice in setup.session.send_and_wait.await_args.args[0]
+    await assert_clean(setup)
+
+
 async def test_other_tool_access_lost_before_send_blocks_the_turn(setup, monkeypatch):
     use_other_apis(setup, monkeypatch, other_api(), llm_apis=["mqtt"])
     admin = SimpleNamespace(is_admin=True, is_active=True)
