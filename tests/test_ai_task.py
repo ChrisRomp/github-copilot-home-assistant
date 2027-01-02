@@ -70,6 +70,16 @@ TOOL_MODES = {
         "enable_home_assistant_api": False,
         "enable_spook_api": True,
     },
+    "selected_tool_set_only": {
+        "enable_device_control": False,
+        "enable_home_assistant_api": False,
+        "llm_apis": ["mqtt"],
+    },
+    "all_tool_sets_only": {
+        "enable_device_control": False,
+        "enable_home_assistant_api": False,
+        "llm_apis_all": True,
+    },
 }
 
 

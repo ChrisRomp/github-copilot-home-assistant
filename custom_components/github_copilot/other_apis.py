@@ -15,6 +15,7 @@ available to every caller of the agent, like Assist's tools.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -39,6 +40,8 @@ from .const import (
     OTHER_API_MAX_PROMPT,
     OTHER_API_MAX_SCHEMA_BYTES,
     OTHER_API_MAX_TOOLS,
+    TOOL_SET_LOAD_TIMEOUT_SECONDS,
+    TOOL_SETS_LOAD_TIMEOUT_SECONDS,
 )
 from .llm_api import ASSIST_API, HOME_ASSISTANT_API
 from .mcp_tools import MAY_HAVE_COMPLETED, _bounded, is_mcp_api
@@ -215,6 +218,8 @@ async def async_other_tools(
     unavailable = len(set(selected_other_apis(options)) - apis.keys())
     bindings: list[OtherToolBinding] = []
     inspected = skipped = incomplete = definition_bytes = 0
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TOOL_SETS_LOAD_TIMEOUT_SECONDS
     for api_id, api in sorted(apis.items()):
         if not other_api_selected(api_id, options) or not other_api_allowed(
             api, access
@@ -225,8 +230,12 @@ async def async_other_tools(
             incomplete += 1
             continue
         try:
-            # HA repeats its own administrator check here.
-            instance = await llm.async_get_api(hass, api_id, llm_context)
+            # Past the deadline, sets that load without waiting still load.
+            async with asyncio.timeout_at(
+                min(deadline, loop.time() + TOOL_SET_LOAD_TIMEOUT_SECONDS)
+            ):
+                # HA repeats its own administrator check here.
+                instance = await llm.async_get_api(hass, api_id, llm_context)
             # One past the budget, so a set that exceeds it is still reported.
             tools = list(
                 islice(instance.tools, OTHER_API_MAX_INSPECTED - inspected + 1)

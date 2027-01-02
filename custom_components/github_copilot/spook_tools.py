@@ -17,6 +17,7 @@ than Spook allows:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -38,6 +39,7 @@ from .const import (
     SPOOK_MAX_PROMPT,
     SPOOK_MAX_SCHEMA_BYTES,
     SPOOK_MAX_TOOLS,
+    TOOL_SET_LOAD_TIMEOUT_SECONDS,
 )
 from .history import satellite_registry_id
 from .mcp_tools import MAY_HAVE_COMPLETED, _bounded, mcp_tools_deferred
@@ -215,7 +217,8 @@ async def async_spook_tools(
     api = registered_spook_api(hass)
     if api is None or access not in (SPOOK_FULL, SPOOK_LOOK_ONLY):
         return None
-    instance = await api.async_get_api_instance(llm_context)
+    async with asyncio.timeout(TOOL_SET_LOAD_TIMEOUT_SECONDS):
+        instance = await api.async_get_api_instance(llm_context)
     # HA dispatches by name to the first match, so a repeated name is ambiguous.
     counts = Counter(str(tool.name) for tool in instance.tools)
     bindings = []
