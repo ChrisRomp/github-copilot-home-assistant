@@ -222,8 +222,12 @@ async def test_real_spook_api_is_admin_only_so_access_is_decided_by_the_integrat
 
 def _load_real_spook_tools():
     source = os.environ.get("HA_COPILOT_SPOOK_SRC")
-    if not source or not (Path(source) / "custom_components" / "spook").is_dir():
+    if not source:
         pytest.skip("Set HA_COPILOT_SPOOK_SRC to a Spook checkout")
+    # A broken checkout must not pass as a skip.
+    assert (Path(source) / "custom_components" / "spook").is_dir(), (
+        "HA_COPILOT_SPOOK_SRC is not a Spook checkout"
+    )
     sys.path.append(source)
     base = importlib.import_module("custom_components.spook.llm_tools.base")
     for module_file in sorted(base.SPOOK_ROOT.rglob("ectoplasms/*/tools/*.py")):
@@ -276,12 +280,9 @@ async def test_real_spook_api_filters_settings_and_dispatches_offered_tools(
     hass, admin, _, _ = await _real_hass(tmp_path)
     hass.config.components.add("zone")
     hass.data[base.DATA_TOOLS] = [list_tool, write_tool]
-    agent_tools = SimpleNamespace(
-        groups_off=frozenset(),
-        tools_off=frozenset(),
-        look_only=False,
-        instructions="",
-    )
+    # Spook's own class and defaults, so a setting it adds later is present here.
+    settings = importlib.import_module("custom_components.spook.base.settings")
+    agent_tools = settings.AgentTools(tools_off=frozenset({write_tool.name}))
     monkeypatch.setattr(
         base,
         "async_get_settings",
@@ -296,7 +297,6 @@ async def test_real_spook_api_filters_settings_and_dispatches_offered_tools(
     try:
         # The real API applies Spook's settings before the integration receives
         # its catalog. Disabled tools never become SDK bindings.
-        agent_tools.tools_off = frozenset({write_tool.name})
         spook = await async_spook_tools(hass, _llm_context(admin.id), SPOOK_FULL)
         assert spook is not None
         assert [binding.tool.name for binding in spook.bindings] == [list_tool.name]

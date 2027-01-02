@@ -13,6 +13,14 @@ inputs:
       "supported" installs the dev extra as CI always has. "watch" installs the
       requested version even outside the supported range and runs pip check.
     default: supported
+  spook:
+    description: Spook release tag for the contract tests, or "latest".
+    default: latest
+  spook-oldest:
+    description: >-
+      Optional older Spook release tag that must also pass the Spook contracts.
+      It must itself support the Home Assistant version under test.
+    default: ""
   lint:
     description: Run ruff checks.
     default: "true"
@@ -35,6 +43,24 @@ runs:
       run: |
         if [ -n "$PHASE_FILE" ]; then echo install > "$PHASE_FILE"; fi
         python .github/scripts/ha_release_watch.py install --mode "$MODE" "$HA_VERSION"
+    # Both workflows need this: without a checkout the Spook contracts skip, and
+    # a Home Assistant release that breaks them still looks green.
+    - name: Fetch Spook for its contract tests
+      shell: bash
+      env:
+        SPOOK: ${{ inputs.spook }}
+        SPOOK_OLDEST: ${{ inputs.spook-oldest }}
+        PHASE_FILE: ${{ inputs.phase-file }}
+      run: |
+        if [ -n "$PHASE_FILE" ]; then echo fetch > "$PHASE_FILE"; fi
+        if [ "$SPOOK" = latest ]; then
+          SPOOK=$(bash .github/scripts/fetch_spook.sh latest)
+        fi
+        echo "Testing with Spook $SPOOK${SPOOK_OLDEST:+ and $SPOOK_OLDEST}"
+        bash .github/scripts/fetch_spook.sh "$SPOOK" "$RUNNER_TEMP/spook"
+        if [ -n "$SPOOK_OLDEST" ]; then
+          bash .github/scripts/fetch_spook.sh "$SPOOK_OLDEST" "$RUNNER_TEMP/spook-oldest"
+        fi
     - name: Lint
       if: inputs.lint == 'true'
       shell: bash
@@ -48,6 +74,7 @@ runs:
       shell: bash
       env:
         HA_COPILOT_HA_TESTS: "1"
+        HA_COPILOT_SPOOK_SRC: ${{ runner.temp }}/spook
         JUNIT_XML: ${{ inputs.junit-xml }}
         PHASE_FILE: ${{ inputs.phase-file }}
       run: |
@@ -57,3 +84,10 @@ runs:
         else
           pytest -q
         fi
+    - name: Test with the oldest supported Spook
+      if: inputs.spook-oldest != ''
+      shell: bash
+      env:
+        HA_COPILOT_HA_TESTS: "1"
+        HA_COPILOT_SPOOK_SRC: ${{ runner.temp }}/spook-oldest
+      run: pytest -q -rs tests/test_spook_tools.py
