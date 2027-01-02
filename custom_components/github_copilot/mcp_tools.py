@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from itertools import islice
 from typing import TYPE_CHECKING, Any
@@ -358,13 +358,15 @@ async def async_mcp_bindings(
     return bindings, McpMissing(servers=unavailable, tools=len(rejected))
 
 
+def exceeds_eager_limit(definition_sizes: Iterable[int]) -> bool:
+    """Whether these tools are too large to load without tool search."""
+    sizes = list(definition_sizes)
+    return len(sizes) > MCP_EAGER_TOOLS or sum(sizes) > MCP_EAGER_DEFINITION_BYTES
+
+
 def mcp_tools_deferred(bindings: list[McpToolBinding]) -> bool:
     """Defer a large MCP tool set; the model loads tools through tool search."""
-    return (
-        len(bindings) > MCP_EAGER_TOOLS
-        or sum(binding.definition_bytes for binding in bindings)
-        > MCP_EAGER_DEFINITION_BYTES
-    )
+    return exceeds_eager_limit(binding.definition_bytes for binding in bindings)
 
 
 def _bounded(

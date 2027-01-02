@@ -98,6 +98,11 @@ in Home Assistant, Copilot can edit automations, scripts, or template helpers. S
 use Spook's tools. Selected voice satellites get only Spook's read-only tools
 that are not about people. See [Spook tools](docs/usage.md#spook-tools).
 
+**Tool sets from other integrations** lists tools that integrations such as MQTT
+or KNX offer to AI agents. None are selected by default. You can choose sets one
+by one or allow all of them, including ones added later. See
+[tools from other integrations](docs/usage.md#tools-from-other-integrations).
+
 An AI Task entity is created alongside the conversation entity without another
 sign-in. Use it in scripts and automations, or choose it as your preferred provider
 under **Settings > System > AI**. See the [AI Task usage guide](docs/usage.md#ai-tasks)
@@ -111,8 +116,8 @@ information, and tool results are sent to GitHub Copilot. Credentials and
 temporary conversation files can be included in Home Assistant backups; treat
 those backups as sensitive. Logs and configuration may contain sensitive data;
 review the administrator-tools option before enabling it. Tool calls to an MCP
-server send the tool arguments to that server. Spook tool results are sent to
-GitHub Copilot like other tool results.
+server send the tool arguments to that server. Results from Spook and other
+integrations' tools are sent to GitHub Copilot like other tool results.
 
 Optional shared memories also persist in HA storage and backups. Disabling
 memory preserves them; removing the integration entry deletes its memory store.

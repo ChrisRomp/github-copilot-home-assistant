@@ -264,6 +264,25 @@ async def test_initial_setup_offers_spook_only_when_installed(
     assert refused["errors"] == {"enable_spook_api": "spook_unavailable"}
 
 
+async def test_initial_setup_saves_other_tool_sets_only_when_chosen(
+    flow_setup, monkeypatch
+):
+    monkeypatch.setattr(
+        flow_setup.module,
+        "registered_other_apis",
+        lambda hass: {"mqtt": SimpleNamespace(id="mqtt", name="MQTT")},
+    )
+    form = await flow_setup.flow.async_step_pat({"token": "github_pat_test"})
+    submitted = form["data_schema"]({"model": "gpt-6-luna"})
+    result = await flow_setup.flow.async_step_model(dict(submitted))
+    assert not {"llm_apis", "llm_apis_all"} & result["options"].keys()
+
+    submitted.update(llm_apis=["mqtt"], llm_apis_all=True)
+    result = await flow_setup.flow.async_step_model(submitted)
+    assert result["options"]["llm_apis"] == ["mqtt"]
+    assert result["options"]["llm_apis_all"] is True
+
+
 @pytest.mark.parametrize("filename", ["strings.json", "translations/en.json"])
 def test_initial_options_have_matching_translations(filename):
     component = Path(__file__).parents[1] / "custom_components/github_copilot"

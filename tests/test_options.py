@@ -689,6 +689,55 @@ async def test_spook_option_needs_spook_and_is_recorded_for_its_repair(
     assert "mcp_satellites" not in result["data"]
 
 
+async def test_other_tool_sets_are_listed_as_registered_and_saved_when_on(
+    options_setup, monkeypatch
+):
+    llm = sys.modules["homeassistant.helpers.llm"]
+    apis = []
+    monkeypatch.setattr(llm, "async_get_apis", lambda hass: apis, raising=False)
+    setup = options_setup
+    fields = {"llm_apis", "llm_apis_all"}
+
+    labels = {}
+    flow_module = sys.modules[type(setup.flow).__module__]
+    real_options = flow_module._other_api_options
+
+    def record_labels(hass, options):
+        choices = real_options(hass, options)
+        labels.clear()
+        labels.update({choice["value"]: choice["label"] for choice in choices})
+        return choices
+
+    monkeypatch.setattr(flow_module, "_other_api_options", record_labels)
+
+    form = await setup.flow.async_step_init()
+    assert not fields & _field_names(form)
+
+    apis += [
+        SimpleNamespace(id="mqtt", name="MQTT", requires_admin=True),
+        SimpleNamespace(id="custom", name="Custom"),
+        SimpleNamespace(id="assist", name="Assist"),
+    ]
+    form = await setup.flow.async_step_init()
+    assert labels == {"custom": "Custom", "mqtt": "MQTT (administrators only)"}
+    submitted = form["data_schema"]({})
+    assert submitted["llm_apis_all"] is False
+    result = await setup.flow.async_step_init(dict(submitted))
+    assert not fields & result["data"].keys()
+
+    submitted.update(llm_apis=["mqtt"], llm_apis_all=True)
+    result = await setup.flow.async_step_init(dict(submitted))
+    assert result["data"]["llm_apis"] == ["mqtt"]
+    assert result["data"]["llm_apis_all"] is True
+
+    # A saved choice stays visible while its integration is not loaded.
+    setup.entry.options.update(llm_apis=["mqtt"], llm_apis_all=True)
+    apis.clear()
+    form = await setup.flow.async_step_init()
+    assert labels == {"mqtt": "mqtt (unavailable)"}
+    assert fields <= _field_names(form)
+
+
 async def test_options_decision_model_picker_preserves_and_falls_back(options_setup):
     setup = options_setup
     # Omitted when no decision models are available

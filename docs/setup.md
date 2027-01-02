@@ -134,13 +134,15 @@ household member. Disabling it retains saved facts; re-enabling restores them.
 See [shared memory](usage.md#shared-memory) for examples, capacity, and deletion
 limits.
 
-### MCP and Spook settings
+### MCP, Spook, and other tool settings
 
 The MCP server and signed-in user settings appear when Home Assistant's
 [Model Context Protocol integration](https://www.home-assistant.io/integrations/mcp/)
 has registered a server, or when Copilot has a saved server selection. Spook
-has a separate switch. The satellite list appears when either set of tools
-can be configured.
+has a separate switch. The two settings for other integrations appear when one
+offers tools for AI agents, or when you have already turned one on. The
+satellite list appears when MCP or Spook can be configured, and applies only to
+them.
 
 ![MCP options with Household Notes selected for read-only access and no grants for writes, other signed-in users, or satellites.](images/setup/configure-mcp.png)
 
@@ -150,10 +152,14 @@ can be configured.
 | **MCP servers allowed to use write tools** | None selected | Also allows tools that the selected server does not mark as read-only. These tools can change data on the remote service. |
 | **Allow other signed-in users to use MCP tools** | Off | Lets signed-in users who are not administrators use the selected MCP servers. |
 | **Allow Spook tools** | Off | Lets administrators use [Spook](https://spook.boo/ai-agents) tools in conversations and data tasks when Spook's AI API is available. Spook decides which tools exist; access is not limited to Assist-exposed entities. |
+| **Allow all tool sets from other integrations** | Off | Includes every tool set that other integrations offer, and any they add later, without asking again. |
+| **Tool sets from other integrations** | None selected | Lets Copilot use the chosen tool sets, including any tools that make changes. Sets marked "administrators only" need a signed-in administrator; other sets are available to everyone who can use the agent. Access is not limited to Assist-exposed entities. |
 | **Assist satellites allowed to use MCP and Spook tools** | None selected | Lets conversations without a signed-in user from selected, registered satellites use allowed MCP tools (including any write tools you grant) and, if enabled, read-only Spook tools that do not access people. This trusts the endpoint, not the speaker. AI Tasks without a signed-in user get neither. |
 
-See [remote MCP tools](usage.md#remote-mcp-tools) and
-[Spook tools](usage.md#spook-tools) for details.
+See [remote MCP tools](usage.md#remote-mcp-tools),
+[Spook tools](usage.md#spook-tools), and
+[tools from other integrations](usage.md#tools-from-other-integrations) for
+details.
 
 ### Save your settings
 

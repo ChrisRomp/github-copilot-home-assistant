@@ -89,8 +89,6 @@ from .const import (
     ISSUE_TASK_MODEL_UNAVAILABLE,
     MAX_ACTIVE_SESSIONS,
     MAX_CONCURRENT_TURNS,
-    MCP_EAGER_DEFINITION_BYTES,
-    MCP_EAGER_TOOLS,
     MCP_TASK_DENIED_PROMPT,
     MCP_WRITE_TIMEOUT_NOTICE,
     MEMORY_FORGET_TOOL,
@@ -103,6 +101,7 @@ from .const import (
     MEMORY_SAVE_TOOL,
     MEMORY_TOOLS,
     MODEL_CACHE_SECONDS,
+    OTHER_API_TASK_LIMITED_PROMPT,
     REQUEST_TIMEOUT_SECONDS,
     SDK_CLEANUP_TIMEOUT_SECONDS,
     SDK_FORCE_STOP_TIMEOUT_SECONDS,
@@ -123,6 +122,7 @@ from .llm_api import (
     HOME_ASSISTANT_API,
     admin_notice_for_diagnostics,
     api_includes,
+    async_admin_only_tools,
     async_available_llm_apis,
     async_require_admin,
     home_assistant_api_supported,
@@ -135,6 +135,7 @@ from .mcp_tools import (
     async_call_mcp_tool,
     async_mcp_bindings,
     async_mcp_caller_status,
+    exceeds_eager_limit,
     mcp_request_notice,
     selected_mcp_servers,
 )
@@ -145,6 +146,18 @@ from .models import (
     resolve_model,
     selectable_models,
     supports_vision,
+)
+from .other_apis import (
+    OTHER_ACCESS,
+    OTHER_ADMIN,
+    OTHER_STANDARD,
+    OtherToolBinding,
+    async_call_other_tool,
+    async_other_caller_status,
+    async_other_tools,
+    other_apis_enabled,
+    other_context_result,
+    other_request_notice,
 )
 from .schema import (
     OutputSchema,
@@ -183,7 +196,11 @@ _ADMIN_TOOLS_DISABLED = (
     "while preparing this request. Retry the request."
 )
 _CONTEXT_PARAMETERS = probatio.Schema(
-    {probatio.Required("section"): probatio.In(["assist_api", "request", "spook_api"])}
+    {
+        probatio.Required("section"): probatio.In(
+            ["assist_api", "request", "spook_api", "other_apis"]
+        )
+    }
 )
 
 
@@ -720,9 +737,23 @@ class ConversationBackend:
             if not is_task or spook is not None:
                 spook_notice = spook_request_notice(spook)
         spook_by_name = {b.sdk_name: b for b in spook.bindings} if spook else {}
-        request_notice = "\n\n".join(
-            notice for notice in (mcp_notice, spook_notice) if notice
+
+        async def other_status_now() -> str:
+            return await async_other_caller_status(
+                self.hass, self.entry.options, context
+            )
+
+        other_status = await other_status_now()
+        other = await async_other_tools(
+            self.hass, self.entry.options, context, other_status
         )
+        other_by_name = {binding.sdk_name: binding for binding in other.bindings}
+        request_notice = "\n\n".join(
+            notice
+            for notice in (mcp_notice, spook_notice, other_request_notice(other))
+            if notice
+        )
+        admin_only_tools = await async_admin_only_tools(self.hass, api, context)
 
         async def require_active_admin() -> None:
             await async_require_admin(self.hass, context.context)
@@ -741,6 +772,7 @@ class ConversationBackend:
             history_access=history_enabled,
             mcp_status=mcp_status,
             spook_status=spook_status,
+            other_status=other_status,
         )
         if self._memory_enabled and not is_task:
             session_key += ":shared-memory"
@@ -758,6 +790,9 @@ class ConversationBackend:
                 mcp_status,
                 spook,
                 spook_status,
+                other.bindings,
+                other_status,
+                admin_only_tools,
             ) as record,
             record.lock,
         ):
@@ -815,6 +850,8 @@ class ConversationBackend:
                 history_enabled=history_enabled,
                 mcp_tools=mcp_tools,
                 spook_tools=spook,
+                other_tools=other.bindings,
+                admin_only_tools=admin_only_tools,
             )
             loop = asyncio.get_running_loop()
             session_error: SessionErrorData | None = None
@@ -890,6 +927,7 @@ class ConversationBackend:
                     is_history = item.sdk_name in HISTORY_TOOLS and not is_task
                     mcp_binding = mcp_by_name.get(item.sdk_name)
                     spook_binding = spook_by_name.get(item.sdk_name)
+                    other_binding = other_by_name.get(item.sdk_name)
                     if (
                         ha_name is None
                         or (
@@ -899,6 +937,7 @@ class ConversationBackend:
                             and not is_history
                             and mcp_binding is None
                             and spook_binding is None
+                            and other_binding is None
                         )
                         or not isinstance(arguments, dict)
                     ):
@@ -960,6 +999,13 @@ class ConversationBackend:
                                         "Spook instructions are unavailable."
                                     )
                                 tool_result = spook_context_result(spook.prompt)
+                            elif arguments.get("section") == "other_apis":
+                                tool_result = other_context_result(
+                                    self.hass,
+                                    self.entry.options,
+                                    other,
+                                    await other_status_now(),
+                                )
                             else:
                                 tool_result = self._context_tool_result(
                                     arguments, user_input, chat_log
@@ -983,6 +1029,16 @@ class ConversationBackend:
                                 arguments,
                                 ha_tool_input.id,
                                 spook_status_now,
+                                mark_remote_write,
+                            )
+                        elif other_binding is not None:
+                            tool_result = await async_call_other_tool(
+                                self.hass,
+                                lambda: self.entry.options,
+                                other_binding,
+                                arguments,
+                                ha_tool_input.id,
+                                other_status_now,
                                 mark_remote_write,
                             )
                         elif is_history:
@@ -1115,6 +1171,10 @@ class ConversationBackend:
                     await spook_status_now() != spook_status
                 ):
                     raise HomeAssistantError("Spook tool access changed.")
+                if other_status in OTHER_ACCESS and (
+                    await other_status_now() != other_status
+                ):
+                    raise HomeAssistantError("Integration tool set access changed.")
                 if request_notice:
                     # Fixed integration text and counts, never server data.
                     prompt = f"{request_notice}\n\n" + (
@@ -1293,6 +1353,9 @@ class ConversationBackend:
         mcp_status: str | None = None,
         spook_tools: SpookTools | None = None,
         spook_status: str | None = None,
+        other_tools: list[OtherToolBinding] | None = None,
+        other_status: str | None = None,
+        admin_only_tools: set[str] | None = None,
     ):
         if not isinstance(request, DataTaskRequest):
             yield await self._async_get_session(
@@ -1305,6 +1368,9 @@ class ConversationBackend:
                 mcp_status,
                 spook_tools,
                 spook_status,
+                other_tools,
+                other_status,
+                admin_only_tools,
             )
             return
         image_request = request if isinstance(request, ImageTaskRequest) else None
@@ -1324,6 +1390,7 @@ class ConversationBackend:
                     and spook_tools is None
                     else spook_status
                 ),
+                other_status=other_status,
             )
         except Exception as err:
             await self._async_raise_if_authentication_error(err)
@@ -1610,6 +1677,9 @@ class ConversationBackend:
         mcp_status: str | None = None,
         spook_tools: SpookTools | None = None,
         spook_status: str | None = None,
+        other_tools: list[OtherToolBinding] | None = None,
+        other_status: str | None = None,
+        admin_only_tools: set[str] | None = None,
     ) -> _SessionRecord:
         """Reuse an active session or create a bounded new one."""
         async with self._session_lock:
@@ -1649,6 +1719,8 @@ class ConversationBackend:
                 history_enabled=history_status == "available",
                 mcp_tools=mcp_tools,
                 spook_tools=spook_tools,
+                other_tools=other_tools,
+                admin_only_tools=admin_only_tools,
             )
             prompt_context = {"instructions": instructions}
             model_id = await self.async_resolve_model()
@@ -1661,6 +1733,7 @@ class ConversationBackend:
                     history_status=history_status,
                     mcp_status=mcp_status,
                     spook_status=spook_status,
+                    other_status=other_status,
                 )
             except Exception as err:
                 model_id = await self._async_recover_model(model_id, err)
@@ -1673,6 +1746,7 @@ class ConversationBackend:
                         history_status=history_status,
                         mcp_status=mcp_status,
                         spook_status=spook_status,
+                        other_status=other_status,
                     )
                 except Exception as retry_err:
                     self._raise_sdk_error(model_id, retry_err)
@@ -1813,6 +1887,7 @@ class ConversationBackend:
         history_status: str | None = None,
         mcp_status: str | None = None,
         spook_status: str | None = None,
+        other_status: str | None = None,
         task_mode: bool = False,
         image_request: ImageTaskRequest | None = None,
         task_request: DataTaskRequest | None = None,
@@ -1876,9 +1951,18 @@ class ConversationBackend:
                                 not in (None, "disabled", SPOOK_FULL, SPOOK_LOOK_ONLY)
                                 else ""
                             )
+                            + (
+                                OTHER_API_TASK_LIMITED_PROMPT
+                                if other_status not in (None, "disabled", OTHER_ADMIN)
+                                else ""
+                            )
                             if task_mode
                             else self._conversation_system_prompt(
-                                admin_notice, history_status, mcp_status, spook_status
+                                admin_notice,
+                                history_status,
+                                mcp_status,
+                                spook_status,
+                                other_status,
                             ),
                         },
                     },
@@ -2232,6 +2316,7 @@ class ConversationBackend:
         history_access: bool = False,
         mcp_status: str | None = None,
         spook_status: str | None = None,
+        other_status: str | None = None,
     ) -> str:
         """Hash conversation and HA identity without persisting user identifiers."""
         if not conversation_id:
@@ -2246,6 +2331,7 @@ class ConversationBackend:
                 str(admin_api_active),
                 str(mcp_status or ""),
                 str(spook_status or ""),
+                str(other_status or ""),
             )
         )
         return hashlib.sha256(identity.encode()).hexdigest()
@@ -2260,6 +2346,7 @@ class ConversationBackend:
         history_status: str | None = None,
         mcp_status: str | None = None,
         spook_status: str | None = None,
+        other_status: str | None = None,
     ) -> str:
         """Explain configured capabilities without granting access to their tools."""
         admin_state = (
@@ -2300,6 +2387,13 @@ class ConversationBackend:
                     if not self.entry.options.get(CONF_ENABLE_SPOOK_API)
                     else "enabled"
                     if spook_status in (None, SPOOK_FULL, SPOOK_LOOK_ONLY)
+                    else "enabled; unavailable for this request"
+                ),
+                other_apis=(
+                    "disabled"
+                    if not other_apis_enabled(self.entry.options)
+                    else "enabled"
+                    if other_status in (None, *OTHER_ACCESS)
                     else "enabled; unavailable for this request"
                 ),
             ),
@@ -2384,6 +2478,12 @@ class ConversationBackend:
                 "This request has no signed-in user, so only Spook's read-only "
                 "tools that are not about people are allowed."
             )
+        if other_status == OTHER_STANDARD:
+            parts.append(
+                "This request has no signed-in Home Assistant administrator, so "
+                "integration tool sets that need one are not provided. If the "
+                "request needs them, say so briefly."
+            )
         if self._memory_enabled:
             parts.append(MEMORY_POLICY)
         return "\n\n".join(parts)
@@ -2436,6 +2536,8 @@ class ConversationBackend:
         history_enabled: bool = False,
         mcp_tools: list[McpToolBinding] | None = None,
         spook_tools: SpookTools | None = None,
+        other_tools: list[OtherToolBinding] | None = None,
+        admin_only_tools: set[str] | None = None,
     ) -> list[CopilotTool]:
         """Convert the selected Home Assistant APIs to SDK tool definitions."""
         tools: list[CopilotTool] = []
@@ -2620,6 +2722,17 @@ class ConversationBackend:
                     skip_permission=True,
                 )
             )
+        for other_binding in other_tools or ():
+            names[other_binding.sdk_name] = other_binding.tool.name
+            tools.append(
+                CopilotTool(
+                    name=other_binding.sdk_name,
+                    description=other_binding.description,
+                    parameters=other_binding.parameters,
+                    handler=handler,
+                    skip_permission=True,
+                )
+            )
         names[CONTEXT_TOOL_NAME] = CONTEXT_TOOL_NAME
         tools.append(
             CopilotTool(
@@ -2629,7 +2742,9 @@ class ConversationBackend:
                     "an action. Select 'request' for request context and current "
                     "time, 'assist_api' for the enabled Home Assistant APIs' "
                     "contextual "
-                    "catalog and capability information, or 'spook_api' for "
+                    "catalog and capability information, 'other_apis' for the "
+                    "guidance of tool sets from other integrations, or 'spook_api' "
+                    "for "
                     "Spook's own tool guidance and the owner's Spook instructions "
                     "when Spook tools are provided. Prefer an available "
                     "GetLiveContext tool with name/domain/area filters for current "
@@ -2643,19 +2758,36 @@ class ConversationBackend:
                 skip_permission=True,
             )
         )
-        # MCP and Spook share one prompt budget: individually small catalogs
-        # can exceed the eager limit together. Integration tools always load.
-        remote_bindings = [*(mcp_tools or ())]
+        # MCP, Spook and other tool sets share one prompt budget: individually
+        # small catalogs can exceed the eager limit together. Home Assistant's
+        # administrator tools are measured next, with whatever stays loaded, so
+        # they never push a small remote catalog out. Assist's and the
+        # integration's own tools always load.
+        remote_bindings: list[Any] = [*(mcp_tools or ()), *(other_tools or ())]
         if spook_tools:
             remote_bindings.extend(spook_tools.bindings)
-        defer_remote = bool(remote_bindings) and (
-            len(remote_bindings) > MCP_EAGER_TOOLS
-            or sum(binding.definition_bytes for binding in remote_bindings)
-            > MCP_EAGER_DEFINITION_BYTES
-        )
-        deferred = (
-            {binding.sdk_name for binding in remote_bindings} if defer_remote else set()
-        )
+        remote = {
+            binding.sdk_name: binding.definition_bytes for binding in remote_bindings
+        }
+        deferred = set(remote) if exceeds_eager_limit(remote.values()) else set()
+        admin_names = {f"ha__{name}" for name in admin_only_tools or ()}
+        admin = {
+            tool.name: len(
+                json.dumps(
+                    {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "parameters": tool.parameters,
+                    },
+                    default=str,
+                ).encode()
+            )
+            for tool in tools
+            if tool.name in admin_names
+        }
+        loaded = [size for name, size in remote.items() if name not in deferred]
+        if exceeds_eager_limit([*admin.values(), *loaded]):
+            deferred |= set(admin)
         for tool in tools:
             tool.defer = "auto" if tool.name in deferred else "never"
         return tools

@@ -89,6 +89,10 @@ HA_COPILOT_NATIVE_TESTS=1 pytest tests/test_sdk_contract.py  # cached SDK runtim
     only from a satellite in `mcp_satellites`, read-only non-people tools;
     no-user AI Tasks never. Recheck on every call. Spook is not put in
     the merged API; it is saved in `llm_hass_api` only so Spook's repair clears.
+  - Other integrations' LLM APIs (`other_apis.py`): opt-in `llm_apis` or
+    `llm_apis_all`. Never hardcode an integration. Follow each API's own
+    `requires_admin`: those need an active administrator, others are open to
+    every caller. Recheck on every call, and keep them out of the merged API.
   - Never call exposure helpers on arbitrary model-supplied entity IDs.
 - **Trusted prompt channel:** Only fixed integration text, capability state,
   and the owner's literal Additional instructions enter system instructions.

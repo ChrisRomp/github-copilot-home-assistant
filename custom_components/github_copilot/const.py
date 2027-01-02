@@ -35,6 +35,8 @@ MODELS_UPDATED_SIGNAL = f"{DOMAIN}_models_updated"
 CONF_ENABLE_DEVICE_CONTROL = "enable_device_control"
 CONF_ENABLE_HOME_ASSISTANT_API = "enable_home_assistant_api"
 CONF_ENABLE_SPOOK_API = "enable_spook_api"
+CONF_LLM_APIS = "llm_apis"
+CONF_LLM_APIS_ALL = "llm_apis_all"
 CONF_ALLOW_ALL_SATELLITES = "allow_all_satellites"
 CONF_ALLOWED_SATELLITES = "allowed_satellites"
 CONF_ENABLE_SHARED_MEMORY = "enable_shared_memory"
@@ -65,6 +67,13 @@ SPOOK_MAX_INSPECTED = 1024
 SPOOK_MAX_PROMPT = 8_000  # serialized bytes
 SPOOK_MAX_SCHEMA_BYTES = 16_000
 SPOOK_MAX_DESCRIPTION = 8_192  # UTF-8 bytes; oversized descriptions are skipped.
+# Tool sets that other integrations register. The SDK defers large ones.
+OTHER_API_MAX_TOOLS = 512
+OTHER_API_MAX_INSPECTED = 1024
+OTHER_API_MAX_PROMPT = 8_000  # serialized bytes, shared by all tool sets
+OTHER_API_MAX_SCHEMA_BYTES = 16_000
+OTHER_API_MAX_DESCRIPTION = 8_192  # UTF-8 bytes; oversized descriptions are skipped.
+OTHER_API_MAX_DEFINITION_BYTES = 1_000_000
 MEMORY_MAX_FACTS = 50
 MEMORY_MAX_TEXT = 300
 MEMORY_MAX_SOURCE = 300
@@ -179,6 +188,11 @@ CAPABILITIES_SYSTEM_PROMPT = (
     "apply only to the request they accompany. For the owner's Spook "
     "instructions, administrators can read the 'spook_api' section of "
     "github_copilot_get_context.\n"
+    "- Tool sets from other integrations: {other_apis}. Tools that other Home "
+    "Assistant integrations register for AI agents, chosen by the owner. They are "
+    "not limited to Assist-exposed entities. A tool set marked for administrators "
+    "needs a signed-in Home Assistant administrator. Read a tool set's own "
+    "guidance in the 'other_apis' section of github_copilot_get_context.\n"
     "When asked about a feature or blocked by a disabled feature, explain its "
     "status and, where applicable, direct someone with settings access to its "
     "named setting under Settings > Devices & services > GitHub Copilot > "
@@ -206,6 +220,10 @@ SPOOK_TASK_DENIED_PROMPT = (
 SPOOK_TASK_UNAVAILABLE_PROMPT = (
     " Spook tools are not available to this task, because Spook is not "
     "available in Home Assistant right now."
+)
+OTHER_API_TASK_LIMITED_PROMPT = (
+    " Integration tool sets that need an administrator are not available to this "
+    "task, because it has no signed-in Home Assistant administrator."
 )
 AI_TASK_SYSTEM_PROMPT = (
     "Complete the Home Assistant task using the supplied instructions and inputs. "
