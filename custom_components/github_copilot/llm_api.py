@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,7 @@ from .const import (
     CONF_ENABLE_DEVICE_CONTROL,
     CONF_ENABLE_HOME_ASSISTANT_API,
     CONF_ENABLE_SPOOK_API,
+    TOOL_SET_LOAD_TIMEOUT_SECONDS,
 )
 
 if TYPE_CHECKING:
@@ -104,8 +106,10 @@ async def async_admin_only_tools(
     if not api_includes(api_instance, ASSIST_API):
         return names
     try:
-        assist = await llm.async_get_api(hass, ASSIST_API, llm_context)
-    except HomeAssistantError:
+        async with asyncio.timeout(TOOL_SET_LOAD_TIMEOUT_SECONDS):
+            assist = await llm.async_get_api(hass, ASSIST_API, llm_context)
+    except (HomeAssistantError, TimeoutError):
+        # Without the comparison, every tool stays loaded.
         return set()
     # HA prefixes a tool with its API's ID when both APIs have a different one.
     return names - {

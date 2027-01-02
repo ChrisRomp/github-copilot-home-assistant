@@ -6202,6 +6202,31 @@ async def test_a_tool_set_that_never_loads_does_not_block_the_turn(
     await assert_clean(setup)
 
 
+async def test_a_stalled_assist_comparison_keeps_every_tool_loaded(setup, monkeypatch):
+    module = sys.modules["custom_components.github_copilot.llm_api"]
+    monkeypatch.setattr(module, "TOOL_SET_LOAD_TIMEOUT_SECONDS", 0.02)
+
+    async def never(*args):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(setup.module.llm, "async_get_api", never, raising=False)
+    merged = SimpleNamespace(
+        api=SimpleNamespace(
+            llm_apis=[
+                SimpleNamespace(id="assist"),
+                SimpleNamespace(id="homeassistant"),
+            ]
+        ),
+        tools=[mcp_tool("homeassistant__call_action", read_only=False)],
+    )
+
+    async with asyncio.timeout(5):
+        names = await module.async_admin_only_tools(setup.backend.hass, merged, None)
+
+    assert names == set()
+    await assert_clean(setup)
+
+
 async def test_other_tool_access_lost_before_send_blocks_the_turn(setup, monkeypatch):
     use_other_apis(setup, monkeypatch, other_api(), llm_apis=["mqtt"])
     admin = SimpleNamespace(is_admin=True, is_active=True)
