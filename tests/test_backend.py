@@ -6234,14 +6234,19 @@ async def test_a_tool_set_that_never_loads_does_not_block_the_turn(
     await assert_clean(setup)
 
 
-async def test_a_stalled_assist_comparison_keeps_every_tool_loaded(setup, monkeypatch):
+@pytest.mark.parametrize("failure", ["stalls", "raises"])
+async def test_a_failed_assist_comparison_keeps_every_tool_loaded(
+    setup, monkeypatch, failure
+):
     module = sys.modules["custom_components.github_copilot.llm_api"]
     monkeypatch.setattr(module, "TOOL_SET_LOAD_TIMEOUT_SECONDS", 0.02)
 
-    async def never(*args):
+    async def fail(*args):
+        if failure == "raises":
+            raise RuntimeError("private")
         await asyncio.Event().wait()
 
-    monkeypatch.setattr(setup.module.llm, "async_get_api", never, raising=False)
+    monkeypatch.setattr(setup.module.llm, "async_get_api", fail, raising=False)
     merged = SimpleNamespace(
         api=SimpleNamespace(
             llm_apis=[

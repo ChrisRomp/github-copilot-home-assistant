@@ -108,7 +108,7 @@ async def async_admin_only_tools(
     try:
         async with asyncio.timeout(TOOL_SET_LOAD_TIMEOUT_SECONDS):
             assist = await llm.async_get_api(hass, ASSIST_API, llm_context)
-    except (HomeAssistantError, TimeoutError):
+    except Exception:  # noqa: BLE001 - this only decides what may load on demand
         # Without the comparison, every tool stays loaded.
         return set()
     # HA prefixes a tool with its API's ID when both APIs have a different one.
