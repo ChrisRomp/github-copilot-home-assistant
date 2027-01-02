@@ -788,6 +788,20 @@ def test_report_distinguishes_failures_beyond_artifact_display_limit(tmp_path):
     assert sorted(api.issues) == [101, 102]
 
 
+def test_failed_spook_download_is_not_a_compatibility_failure(tmp_path):
+    (tmp_path / "phase").write_text("fetch\n")
+    out = tmp_path / "result.json"
+    args = ["result", "--version", "2026.12.0", "--sha", SHA2, "--python", "3.14"]
+    args += ["--outcome", "failure", "--phase-file", str(tmp_path / "phase")]
+    watch.main([*args, "--junit", str(tmp_path / "missing.xml"), "--out", str(out)])
+
+    result = watch.validate_result(json.loads(out.read_text()))
+    assert result["outcome"] == "skipped"
+    api = FakeGitHub()
+    _reporter(api).process(result)
+    assert not api.issues
+
+
 def test_authenticated_login_uses_current_github_token(monkeypatch):
     monkeypatch.delenv("GITHUB_API_URL", raising=False)
 

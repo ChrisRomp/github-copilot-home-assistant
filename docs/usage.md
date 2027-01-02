@@ -6,8 +6,9 @@ the [setup guide](setup.md).
 ## Settings
 
 Choose your models, optional device control, administrator tools, Spook tools,
-MCP servers, shared memory, and **Additional instructions** under **Settings > Devices & services > GitHub
-Copilot > Configure**. These options are also available during initial setup.
+MCP servers, tool sets from other integrations, shared memory, and **Additional
+instructions** under **Settings > Devices & services > GitHub Copilot >
+Configure**. These options are also available during initial setup.
 
 You can ask Copilot about shared memory, Assist device control, or administrator
 tools even when they are disabled. It can explain which settings are enabled
@@ -167,6 +168,39 @@ Spook's `camera_look` tool asks a vision model to describe a camera. If an AI
 Task in this integration calls it and Spook uses this same entry as the vision
 provider, the nested request fails because the entry is already busy. Pick a
 different AI Task entry as Spook's vision provider.
+
+## Tools from other integrations
+
+Other integrations can offer their own tools to AI agents. In Home Assistant
+2027.1, for example, MQTT and KNX do. Copilot lists whatever your integrations
+offer, so a new one needs no update here. Everything is off until you choose:
+
+- **Tool sets from other integrations** allows only the sets you select. Tools
+  that the integration later adds to a selected set are included.
+- **Allow all tool sets from other integrations** allows every set, including
+  ones from integrations you install later. Turn it on only if you trust every
+  integration you install.
+
+Choosing a set allows all of its tools, including any that make changes. They
+are not limited to Assist-exposed entities. MCP servers and Spook keep their own
+settings and are never part of these two.
+
+Each integration decides whether its set is for administrators only:
+
+- **Sets marked "administrators only":** conversations and AI Tasks started by a
+  signed-in Home Assistant administrator.
+- **Other sets:** everyone who can use the agent, including other signed-in
+  users, voice satellites, and AI Tasks without a signed-in user.
+
+The caller and your selection are checked again before each call. If a set is
+unavailable, or some tools are unsupported or too large, chat keeps working and
+Copilot is told how many are missing. Results larger than 16 KB are cut short and
+marked as incomplete. A failed action may already have taken effect, so Copilot
+is told to check before it repeats one.
+
+When the tools are too many to load at once, Copilot searches for the ones it
+needs. The same applies to Home Assistant's administrator tools. Assist's own
+device tools always load.
 
 ## Remote MCP tools
 
@@ -333,7 +367,9 @@ repeated.
 Data tasks can also use [remote MCP tools](#remote-mcp-tools) under the
 same signed-in user rules as conversations. An automation that runs a task
 without a signed-in user gets no MCP or Spook tools, even if a voice satellite
-has access.
+has access. It can use [tool sets from other
+integrations](#tools-from-other-integrations) that are not for administrators
+only.
 
 At most two requests run per entry, with at most one AI Task at a time, so tasks
 cannot occupy both conversation slots. If tasks overlap, you may get a busy
@@ -368,9 +404,10 @@ response_variable: driveway
 Use your camera's actual entity ID. Image analysis works even when tool access
 is disabled; those settings control tools, not attachments you supply.
 Images can contain text that tries to direct the model. For analysis without
-tool access, turn off device control, administrator tools, and **Allow Spook
-tools**, and leave **MCP servers available to Copilot** empty on the entry used
-for the task.
+tool access, turn off device control, administrator tools, **Allow Spook
+tools**, and **Allow all tool sets from other integrations**, and leave **MCP
+servers available to Copilot** and **Tool sets from other integrations** empty
+on the entry used for the task.
 
 Large or numerous images may be rejected to protect your Home Assistant device,
 even when the model itself accepts them. Start with a **720p or 1080p JPEG
@@ -459,7 +496,8 @@ response_variable: decision
 
 Decisions evaluations use the **Decision model** setting (or your account's
 default decision model) rather than your chat or AI Task model. They do not use
-Assist device tools, MCP tools, Spook tools, or shared memory, and do not
+Assist device tools, MCP tools, Spook tools, tool sets from other integrations,
+or shared memory, and do not
 support file or image attachments yet. Evaluation timeouts are clamped to the
 decision service's 30-second maximum. If a decision model refuses a question,
 the action raises an error naming the refused question ID.
@@ -509,7 +547,8 @@ also contain credentials, settings, and generated images.
 
 Copilot can only use the Home Assistant tools you enable. When Copilot calls an
 MCP tool, the integration sends the tool arguments to that MCP server, and the
-result is sent to GitHub Copilot. Administrator tools
+result is sent to GitHub Copilot. Tools from other integrations may also pass
+their arguments to outside services. Administrator tools
 have broader access than Assist device control. There is no extra confirmation
 step before actions, and protections against misleading instructions in device
 or external data cannot eliminate all risk. Keep tool access off for tasks that
@@ -536,7 +575,9 @@ Home Assistant 2026.12.0 is the minimum supported version for new releases.
 Releases before the one that raised it keep working on Home Assistant 2026.10
 and 2026.11, but they only receive fixes for major bugs.
 
-Updating does not select any [MCP servers](#remote-mcp-tools) or grant write,
+Updating does not select any [tool sets from other
+integrations](#tools-from-other-integrations) or
+[MCP servers](#remote-mcp-tools), or grant write,
 non-administrator, or satellite access. To use a server you already have in
 Home Assistant, select it explicitly in GitHub Copilot's settings.
 

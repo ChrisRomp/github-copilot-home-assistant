@@ -45,8 +45,8 @@ through the shared `.github/actions/ha-tests` action.
 the latest stable Home Assistant release. It also tests the newest beta or
 release candidate when that beta is for a newer month, such as `2026.12.0b0`
 before 2026.12.0 ships. Older month lines are covered only by the CI matrix.
-A release that already passed on the current default-branch commit is skipped
-unless it has an open failure issue. Run the workflow manually to test one
+A release that already passed on the current default-branch commit with the
+newest Spook release is skipped unless it has an open failure issue. Run the workflow manually to test one
 exact version or to force a retest. Manual runs on other branches can test changes
 without updating compatibility issues or contacting Copilot.
 
@@ -57,8 +57,13 @@ a watch failure locally in a new Python virtual environment:
 
 ```sh
 python .github/scripts/ha_release_watch.py install --mode watch 2026.12.0b0
-HA_COPILOT_HA_TESTS=1 python -m pytest -q -rs
+spook="$(mktemp -d)"
+bash .github/scripts/fetch_spook.sh "$(bash .github/scripts/fetch_spook.sh latest)" "$spook"
+HA_COPILOT_HA_TESTS=1 HA_COPILOT_SPOOK_SRC="$spook" python -m pytest -q -rs
 ```
+
+Without `HA_COPILOT_SPOOK_SRC`, the Spook contracts skip. If the watch cannot
+download Spook, the run fails but no compatibility issue is opened.
 
 A passing beta never changes the supported range or the CI matrix; widening
 them stays a deliberate change.
@@ -526,9 +531,8 @@ calls the owning instance.
   a conversation notice or AI Task prompt guidance; a tool call with access
   still enabled after registration changes reports Spook as unavailable.
 - Spook has more than 200 tools, so a set over `MCP_EAGER_TOOLS` or
-  `MCP_EAGER_DEFINITION_BYTES` uses `defer="auto"` like MCP. MCP and Spook
-  share the eager threshold: if their combined count or serialized definition
-  size exceeds it, both remote catalogs are deferred. Results are cut by the
+  `MCP_EAGER_DEFINITION_BYTES` uses `defer="auto"` like MCP. See
+  [loading tools on demand](#loading-tools-on-demand). Results are cut by the
   MCP bound (`MCP_MAX_RESULT_BYTES`) with the error name `spook_tool_error`.
 - Tests: `tests/test_spook_tools.py` runs a fake admin-only `SpookAPI` through
   real HA. Set `HA_COPILOT_SPOOK_SRC` to a checkout of `frenck/spook` to also
@@ -536,9 +540,70 @@ calls the owning instance.
   Spook's own `_async_refusal` accepts. Ten Supervisor-only tools require
   `aiohasupervisor` and are not loaded in this test environment; unexpected
   import failures fail the test, and at least 200 tools must load. The native
-  tool-search contract also runs with Spook names. CI fetches the
-  `SPOOK_COMMIT` in `.github/workflows/validate.yml` and runs this check; change
-  the commit to test a newer Spook.
+  tool-search contract also runs with Spook names. The shared
+  `.github/actions/ha-tests` action fetches the newest stable Spook release, so
+  both the validation workflow and the HA release watch check what users will
+  update to. A new Spook release can therefore fail CI without a change here.
+  The validation workflow also runs these tests with Spook 6.0.0, the first
+  release with an AI API of its own. Raise `spook-oldest` in `validate.yml` only
+  when dropping support for a Spook release on purpose, or when that release
+  does not support an HA version in the matrix. Spook before 6.2.2 does not load
+  on HA 2027.1.
+
+### Tool sets from other integrations
+
+`other_apis.py` offers every other LLM API in HA's registry. It names no
+integration: `registered_other_apis` leaves out Assist and HA's administrator API
+by ID, and MCP and Spook by class, because those have their own options.
+
+- Options: `llm_apis` (selected API IDs) and `llm_apis_all` (everything, now and
+  later). Both are off by default, stored only when on, and shown when an API is
+  registered or an option is already saved. They are never added to
+  `llm_hass_api`, and no API goes into HA's `MergedAPI`: one administrator API
+  would make HA refuse the whole set, and one bad schema would fail the turn.
+- Access is HA's own rule for each API. `requires_admin` needs an active
+  administrator; other APIs are available to every caller, including satellites
+  and AI Tasks without a user. An unknown or inactive user gets nothing.
+  `async_call_other_tool` rechecks the caller, the option, and that the same API
+  object is still registered.
+- Conversation keys include the caller's access, not which APIs are registered.
+  `set_tools` refreshes the catalog every turn, so system prompt text must not
+  depend on the registry. Missing or failing APIs add a count-only notice to the
+  turn. With `llm_apis_all`, only APIs selected by name can be missing.
+- SDK names are `api_<API hash>_<tool hash>_<name>`. Repeated names, unusable
+  schemas, and tools over an `OTHER_API_*` limit are skipped, never truncated.
+  Schemas and serializers are integration code, so any exception skips only that
+  tool. The MCP and Spook converters do the same.
+- Loading runs before the request timeout starts, so it has its own limits.
+  `TOOL_SET_LOAD_TIMEOUT_SECONDS` applies to each MCP server, to Spook, to each
+  other tool set, and to the separate Assist instance described below.
+  `TOOL_SETS_LOAD_TIMEOUT_SECONDS` applies to all MCP servers together, and
+  separately to all other tool sets together. A set that times out counts as
+  unavailable. Sets that load without waiting still load afterwards.
+- At most `OTHER_API_MAX_INSPECTED` tools are examined per request, including
+  skipped ones. Once that or `OTHER_API_MAX_TOOLS` is reached, later APIs are not
+  loaded. The notice counts sets that were not fully loaded.
+- Each API's `api_prompt` is read through the `other_apis` section of the context
+  tool as untrusted data. `OTHER_API_MAX_PROMPT` bounds the whole serialized
+  result, including labels and markers. Cut guidance is marked, and a notice says
+  when some sets had no room at all.
+- A tool that is not annotated as read-only is treated as a write for timeout and
+  failure warnings. Errors are logged by category only.
+
+### Loading tools on demand
+
+`_build_tools` decides what the SDK may defer behind tool search:
+
+1. MCP, Spook, and other tool sets are measured together. Over `MCP_EAGER_TOOLS`
+   or `MCP_EAGER_DEFINITION_BYTES`, all of them use `defer="auto"`.
+2. HA's administrator tools are then measured with whatever step 1 left loaded.
+   Over the limit, only the administrator tools are deferred, so turning them on
+   never pushes a small MCP catalog out.
+
+Assist's tools and the integration's own tools always use `defer="never"`. HA's
+merged API does not record where a tool came from, so `async_admin_only_tools`
+compares it with a separate Assist instance and accounts for the prefix HA adds
+when names clash.
 
 ### Remote MCP tools
 
@@ -613,10 +678,9 @@ tools; caller access is rechecked on every call instead.
   Each skipped tool, and each server that reaches the inspection limit, is warned
   about once per entry runtime.
 - Tool search: sessions other than image tasks pass
-  `tool_search={"enabled": True, "defer_threshold": 1}`. Integration tools use
-  `defer="never"`. When the MCP tools for a request exceed `MCP_EAGER_TOOLS` or
-  `MCP_EAGER_DEFINITION_BYTES`, every MCP tool uses `defer="auto"`. Otherwise
-  they use `"never"`. The pinned runtime (1.0.127) adds `tool_search_tool`
+  `tool_search={"enabled": True, "defer_threshold": 1}`. See
+  [loading tools on demand](#loading-tools-on-demand) for which tools are
+  deferred. The pinned runtime (1.0.127) adds `tool_search_tool`
   only while a tool is deferred, even under the `custom:*` filter. It returns
   matching definitions on search and adds a user-role reminder that lists the
   deferred SDK tool names (not descriptions). Deferral works with per-turn

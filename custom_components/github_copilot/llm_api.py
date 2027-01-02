@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,7 @@ from .const import (
     CONF_ENABLE_DEVICE_CONTROL,
     CONF_ENABLE_HOME_ASSISTANT_API,
     CONF_ENABLE_SPOOK_API,
+    TOOL_SET_LOAD_TIMEOUT_SECONDS,
 )
 
 if TYPE_CHECKING:
@@ -88,6 +90,31 @@ def api_includes(api_instance: Any, api_id: str) -> bool:
             getattr(merged_api, "id", None) == api_id for merged_api in merged_apis
         )
     return getattr(api, "id", None) == api_id
+
+
+async def async_admin_only_tools(
+    hass: HomeAssistant, api_instance: Any, llm_context: Any
+) -> set[str]:
+    """Name the tools that only Home Assistant's administrator API provides.
+
+    HA's merged API does not record which API a tool came from, so compare it
+    with Assist's own tools. Assist's tools stay loaded; these can be searched.
+    """
+    if not api_includes(api_instance, HOME_ASSISTANT_API):
+        return set()
+    names = {tool.name for tool in api_instance.tools}
+    if not api_includes(api_instance, ASSIST_API):
+        return names
+    try:
+        async with asyncio.timeout(TOOL_SET_LOAD_TIMEOUT_SECONDS):
+            assist = await llm.async_get_api(hass, ASSIST_API, llm_context)
+    except Exception:  # noqa: BLE001 - this only decides what may load on demand
+        # Without the comparison, every tool stays loaded.
+        return set()
+    # HA prefixes a tool with its API's ID when both APIs have a different one.
+    return names - {
+        name for tool in assist.tools for name in (tool.name, f"assist__{tool.name}")
+    }
 
 
 async def async_is_admin(hass: HomeAssistant, context: Context | None) -> bool:

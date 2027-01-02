@@ -52,6 +52,8 @@ from .const import (
     CONF_ENABLE_HOME_ASSISTANT_API,
     CONF_ENABLE_SHARED_MEMORY,
     CONF_ENABLE_SPOOK_API,
+    CONF_LLM_APIS,
+    CONF_LLM_APIS_ALL,
     CONF_MCP_ALLOW_USERS,
     CONF_MCP_SATELLITES,
     CONF_MCP_SERVER_ENTRIES,
@@ -83,6 +85,7 @@ from .models import (
     model_label,
     selectable_models,
 )
+from .other_apis import registered_other_apis, selected_other_apis
 from .runtime import async_probe_model_catalog, unpack_model_catalog
 from .spook_tools import registered_spook_api
 
@@ -265,6 +268,7 @@ class GitHubCopilotConfigFlow(ConfigFlow, domain=DOMAIN):
             if user_input.get(CONF_ENABLE_SPOOK_API):
                 options[CONF_ENABLE_SPOOK_API] = True
             _apply_mcp_options(self.hass, options, user_input, self._mcp_form_entries)
+            _apply_other_api_options(options, user_input)
             options[CONF_LLM_HASS_API] = saved_llm_apis(options)
             return self.async_create_entry(
                 title=NAME,
@@ -440,6 +444,7 @@ class GitHubCopilotOptionsFlow(OptionsFlow):
             _apply_mcp_options(
                 self.hass, options, dict(options), self._mcp_form_entries
             )
+            _apply_other_api_options(options, dict(options))
             options[CONF_LLM_HASS_API] = saved_llm_apis(options)
             selected_model = options[CONF_MODEL]
             billing = model_billing(selected_model, self._models)
@@ -685,6 +690,25 @@ def _options_schema(
                 default=bool(options.get(CONF_ENABLE_SPOOK_API, False)),
             )
         ] = BooleanSelector()
+    other_options = _other_api_options(hass, options)
+    if other_options or options.get(CONF_LLM_APIS_ALL):
+        fields[
+            vol.Required(
+                CONF_LLM_APIS_ALL,
+                default=bool(options.get(CONF_LLM_APIS_ALL, False)),
+            )
+        ] = BooleanSelector()
+    if other_options:
+        fields[
+            vol.Optional(
+                CONF_LLM_APIS,
+                description={"suggested_value": selected_other_apis(options)},
+            )
+        ] = SelectSelector(
+            SelectSelectorConfig(
+                options=other_options, multiple=True, custom_value=False
+            )
+        )
     mcp_options = _mcp_server_options(hass, options)
     if mcp_options:
         apis = registered_mcp_apis(hass)
@@ -734,6 +758,39 @@ def _options_schema(
         )
     ] = TextSelector(TextSelectorConfig(multiline=True))
     return vol.Schema(fields)
+
+
+def _other_api_options(hass: Any, options: Mapping[str, Any]) -> list[SelectOptionDict]:
+    """List tool sets from other integrations, plus saved ones not loaded now."""
+    apis = registered_other_apis(hass)
+    choices = [
+        SelectOptionDict(
+            label=f"{api.name} (administrators only)"
+            if getattr(api, "requires_admin", False)
+            else api.name,
+            value=api_id,
+        )
+        for api_id, api in sorted(apis.items(), key=lambda item: item[1].name)
+    ]
+    choices.extend(
+        SelectOptionDict(label=f"{api_id} (unavailable)", value=api_id)
+        for api_id in sorted(set(selected_other_apis(options)) - apis.keys())
+    )
+    return choices
+
+
+def _apply_other_api_options(
+    options: dict[str, Any], user_input: Mapping[str, Any]
+) -> None:
+    """Store only what is turned on, as the MCP options do."""
+    selected = selected_other_apis(user_input)
+    include_all = bool(user_input.get(CONF_LLM_APIS_ALL))
+    options.pop(CONF_LLM_APIS, None)
+    options.pop(CONF_LLM_APIS_ALL, None)
+    if selected:
+        options[CONF_LLM_APIS] = selected
+    if include_all:
+        options[CONF_LLM_APIS_ALL] = True
 
 
 def _mcp_server_options(

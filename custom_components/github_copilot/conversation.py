@@ -22,6 +22,7 @@ from .llm_api import (
     HOME_ASSISTANT_API,
     async_available_llm_apis,
 )
+from .other_apis import other_apis_enabled
 from .runtime import CopilotRuntime
 
 
@@ -48,6 +49,7 @@ class GitHubCopilotConversationEntity(conversation.ConversationEntity):
             entry.options.get(CONF_ENABLE_DEVICE_CONTROL)
             or entry.options.get(CONF_ENABLE_HOME_ASSISTANT_API)
             or entry.options.get(CONF_ENABLE_SPOOK_API)
+            or other_apis_enabled(entry.options)
         ):
             self._attr_supported_features = (
                 conversation.ConversationEntityFeature.CONTROL

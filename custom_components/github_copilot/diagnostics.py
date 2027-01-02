@@ -8,12 +8,14 @@ from .const import (
     CONF_DECISION_MODEL,
     CONF_ENABLE_SHARED_MEMORY,
     CONF_ENABLE_SPOOK_API,
+    CONF_LLM_APIS_ALL,
     DOMAIN,
     IMAGE_GENERATION_VERIFIED,
     IMAGE_HOST_BUDGET_VERIFIED,
     IMAGE_INPUT_VERIFIED,
 )
 from .models import has_auto_model
+from .other_apis import registered_other_apis, selected_other_apis
 from .spook_tools import registered_spook_api
 
 if TYPE_CHECKING:
@@ -70,6 +72,10 @@ async def async_get_config_entry_diagnostics(
         ),
         "spook_api_enabled": entry.options.get(CONF_ENABLE_SPOOK_API, False),
         "spook_api_registered": registered_spook_api(hass) is not None,
+        # Counts only: an integration may put user text in an API ID or name.
+        "other_apis_all_enabled": entry.options.get(CONF_LLM_APIS_ALL, False),
+        "other_apis_selected": len(selected_other_apis(entry.options)),
+        "other_apis_registered": len(registered_other_apis(hass)),
         "runtime_started": runtime is not None and runtime.is_started,
         "shared_memory_enabled": entry.options.get(CONF_ENABLE_SHARED_MEMORY, False),
         "shared_memory_count": getattr(getattr(runtime, "memory", None), "count", None),

@@ -30,6 +30,7 @@ from .const import (
 )
 from .images import verified_image_runtime
 from .mcp_tools import selected_mcp_servers
+from .other_apis import other_apis_enabled
 from .runtime import CopilotRuntime
 
 PARALLEL_UPDATES = 0
@@ -127,6 +128,7 @@ class GitHubCopilotAITaskEntity(ai_task.AITaskEntity):
             self.entry.options.get(CONF_ENABLE_DEVICE_CONTROL)
             or self.entry.options.get(CONF_ENABLE_HOME_ASSISTANT_API)
             or self.entry.options.get(CONF_ENABLE_SPOOK_API)
+            or other_apis_enabled(self.entry.options)
             or selected_mcp_servers(self.entry.options)
         ) and (
             session is None

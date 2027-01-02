@@ -5758,3 +5758,531 @@ async def test_backend_supports_copilot_free_auto_model_and_rejects_vision(setup
         await setup.backend.async_resolve_model(unavailable_model="auto")
 
     await assert_clean(setup)
+
+
+def other_api(api_id="mqtt", name="MQTT", tools=(), *, admin=False, **call_kwargs):
+    async def async_get_api_instance(llm_context):
+        return api.instance
+
+    api = SimpleNamespace(
+        id=api_id,
+        name=name,
+        requires_admin=admin,
+        async_get_api_instance=async_get_api_instance,
+    )
+    api.instance = SimpleNamespace(
+        api=api,
+        api_prompt=f"{name} guidance",
+        tools=list(tools),
+        custom_serializer=None,
+        async_call_tool=AsyncMock(
+            **{"return_value": SimpleNamespace(data={"ok": True}, error=False)}
+            | call_kwargs
+        ),
+    )
+    return api
+
+
+def use_other_apis(setup, monkeypatch, *apis, admin=True, **options):
+    register_apis(setup, monkeypatch, *apis)
+    setup.entry.options.update(options)
+    set_caller(setup, is_admin=admin)
+
+    async def get_api(hass, api_id, llm_context):
+        registered = setup.module.llm.async_get_apis(hass)
+        api = next(api for api in registered if api.id == api_id)
+        return await api.async_get_api_instance(llm_context)
+
+    monkeypatch.setattr(setup.module.llm, "async_get_api", get_api, raising=False)
+
+
+def other_names(observed):
+    return {
+        tool.name.split("_", 3)[3] for tool in observed if tool.name.startswith("api_")
+    }
+
+
+def tool_payload(result):
+    return json.loads(result.text_result_for_llm.split("\n\n", 1)[1])
+
+
+def session_prompt(setup):
+    return json.dumps(setup.client.create_session.await_args.kwargs["system_message"])
+
+
+async def test_other_apis_are_off_until_selected_and_include_all_adds_new_ones(
+    setup, monkeypatch
+):
+    mqtt = other_api(tools=[mcp_tool("publish", read_only=False)])
+    knx = other_api("knx", "KNX", [mcp_tool("telegrams", read_only=True)])
+    use_other_apis(setup, monkeypatch, mqtt, knx)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+    assert not other_names(observed)
+    assert "Tool sets from other integrations: disabled" in session_prompt(setup)
+
+    setup.entry.options["llm_apis"] = ["mqtt"]
+    observed, results = await call_tools(
+        setup, [("publish", {"query": "x"})], lambda: turn(setup)
+    )
+    assert other_names(observed) == {"publish"}
+    assert tool_payload(results["publish"]) == {"ok": True}
+    called = mqtt.instance.async_call_tool.await_args.args[0]
+    assert (called.tool_name, called.tool_args) == ("publish", {"query": "x"})
+
+    # Nothing is saved for an integration added later; "all" covers it.
+    setup.entry.options.update(llm_apis=[], llm_apis_all=True)
+    later = other_api("later", "Later", [mcp_tool("new", read_only=True)])
+    register_apis(setup, monkeypatch, mqtt, knx, later)
+    mqtt.instance.tools.append(mcp_tool("added", read_only=True))
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+    assert other_names(observed) == {"publish", "added", "telegrams", "new"}
+    await assert_clean(setup)
+
+
+async def test_include_all_never_covers_apis_with_their_own_option(setup, monkeypatch):
+    assist = other_api("assist", "Assist", [mcp_tool("a", read_only=True)])
+    admin = other_api("homeassistant", "HA", [mcp_tool("b", read_only=True)])
+    use_other_apis(
+        setup,
+        monkeypatch,
+        assist,
+        admin,
+        mcp_api(tools=[mcp_tool("c", read_only=True)]),
+        spook_api([spook_tool("d")]),
+        llm_apis_all=True,
+        llm_apis=["assist", "homeassistant", "mcp-notes", "spook"],
+    )
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert not [
+        tool for tool in observed if tool.name.startswith(("api_", "mcp_", "spook__"))
+    ]
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize(
+    ("caller", "expected"),
+    [
+        ("admin", {"open", "restricted"}),
+        ("user", {"open"}),
+        ("satellite", {"open"}),
+        ("inactive", set()),
+        ("unknown", set()),
+    ],
+)
+async def test_other_apis_follow_their_own_admin_requirement(
+    setup, monkeypatch, caller, expected
+):
+    apis = [
+        other_api("one", "One", [mcp_tool("open", read_only=True)]),
+        other_api("two", "Two", [mcp_tool("restricted", read_only=True)], admin=True),
+    ]
+    use_other_apis(
+        setup, monkeypatch, *apis, admin=caller == "admin", llm_apis_all=True
+    )
+    if caller == "satellite":
+        setup.user = satellite_request()
+    elif caller == "inactive":
+        set_caller(setup, is_admin=True, is_active=False)
+    elif caller == "unknown":
+        setup.backend.hass.auth.async_get_user = AsyncMock(return_value=None)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert other_names(observed) == expected
+    prompt = session_prompt(setup)
+    assert ("integration tool sets that need one are not provided" in prompt) is (
+        caller in ("user", "satellite")
+    )
+    assert ("other integrations: enabled; unavailable" in prompt) is (not expected)
+    await assert_clean(setup)
+
+
+async def test_ai_tasks_without_a_user_get_only_open_tool_sets(setup, monkeypatch):
+    use_other_apis(
+        setup,
+        monkeypatch,
+        other_api("one", "One", [mcp_tool("open", read_only=True)]),
+        other_api("two", "Two", [mcp_tool("restricted", read_only=True)], admin=True),
+        llm_apis_all=True,
+    )
+    request = setup.module.DataTaskRequest(
+        text="Summarize.", context=SimpleNamespace(context=None)
+    )
+
+    observed, _ = await call_tools(
+        setup,
+        [],
+        lambda: setup.backend.async_generate_data("task", request, ChatLog()),
+    )
+
+    assert other_names(observed) == {"open"}
+    assert "Integration tool sets that need an administrator" in session_prompt(setup)
+    await assert_clean(setup)
+
+
+async def test_a_broken_tool_set_never_blocks_the_others(setup, monkeypatch):
+    broken = other_api("broken", "Broken")
+    broken.async_get_api_instance = AsyncMock(side_effect=RuntimeError("private"))
+    bad_schema = mcp_tool("bad", read_only=True)
+    bad_schema.parameters = vol.Schema([str])
+    huge = mcp_tool("huge", read_only=True)
+    huge.description = "x" * 9000
+    good = other_api(
+        tools=[
+            mcp_tool("good", read_only=True),
+            bad_schema,
+            huge,
+            mcp_tool("twice", read_only=True),
+            mcp_tool("twice", read_only=True),
+        ]
+    )
+    use_other_apis(
+        setup, monkeypatch, broken, good, llm_apis=["broken", "mqtt", "missing"]
+    )
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert other_names(observed) == {"good"}
+    sent = setup.session.send_and_wait.await_args.args[0]
+    assert "2 selected integration tool set(s) are unavailable" in sent
+    assert "4 tool(s) from other integrations were skipped" in sent
+    assert "private" not in sent
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("deselected", "This tool set is disabled for this agent."),
+        ("replaced", "This tool set is unavailable in Home Assistant."),
+        ("demoted", "This tool set is not available for this request."),
+    ],
+)
+async def test_other_tool_calls_are_rechecked_mid_turn(
+    setup, monkeypatch, change, message
+):
+    tools = [mcp_tool("first", read_only=True), mcp_tool("second", read_only=True)]
+    api = other_api(tools=tools, admin=True)
+    use_other_apis(setup, monkeypatch, api, llm_apis=["mqtt"])
+
+    async def call_tool(tool_input):
+        if change == "deselected":
+            setup.entry.options["llm_apis"] = []
+        elif change == "replaced":
+            register_apis(setup, monkeypatch, other_api(tools=tools, admin=True))
+        else:
+            set_caller(setup, is_admin=False)
+        return SimpleNamespace(data={"ok": True}, error=False)
+
+    api.instance.async_call_tool.side_effect = call_tool
+    _, results = await call_tools(
+        setup, [("first", {}), ("second", {})], lambda: turn(setup)
+    )
+
+    assert results["first"].result_type == "success"
+    assert tool_payload(results["second"])["error_text"] == message
+    api.instance.async_call_tool.assert_awaited_once()
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("read_only", [True, False])
+@pytest.mark.parametrize("failure", ["raises", "invalid", "error_result"])
+async def test_other_tool_failures_are_sanitized_and_warn_for_writes(
+    setup, monkeypatch, failure, read_only
+):
+    outcome = {
+        "raises": {"side_effect": RuntimeError("https://secret.example")},
+        "invalid": {"side_effect": vol.Invalid("https://secret.example")},
+        "error_result": {
+            "return_value": SimpleNamespace(data={"reason": "busy"}, error=True)
+        },
+    }[failure]
+    api = other_api(tools=[mcp_tool("act", read_only=read_only)], **outcome)
+    use_other_apis(setup, monkeypatch, api, llm_apis=["mqtt"])
+
+    _, results = await call_tools(setup, [("act", {})], lambda: turn(setup))
+
+    text = results["act"].text_result_for_llm
+    assert results["act"].result_type == "failure"
+    assert "secret.example" not in text
+    assert ("may already have completed" in text) is (not read_only)
+    await assert_clean(setup)
+
+
+async def test_other_tool_set_guidance_is_read_on_demand_and_bounded(
+    setup, monkeypatch
+):
+    mqtt = other_api(tools=[mcp_tool("one", read_only=True)])
+    knx = other_api("knx", "KNX", [mcp_tool("two", read_only=True)], admin=True)
+    mqtt.instance.api_prompt = "\x01" * 20_000
+    use_other_apis(setup, monkeypatch, mqtt, knx, llm_apis_all=True)
+    context = ("get_context", {"section": "other_apis"})
+
+    _, results = await call_tools(setup, [context], lambda: turn(setup))
+
+    content = {
+        item["tool_set"]: item["guidance"]
+        for item in tool_payload(results["get_context"])["content"]
+    }
+    assert content["KNX"] == "KNX guidance"
+    assert "[Incomplete:" in content["MQTT"]
+    assert len(json.dumps(tool_payload(results["get_context"]))) < 8_200
+    assert "KNX guidance" not in session_prompt(setup)
+
+    set_caller(setup, is_admin=False)
+    _, results = await call_tools(setup, [context], lambda: turn(setup))
+    assert "KNX" not in results["get_context"].text_result_for_llm
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("count", [1, 20, 60, 100, 512])
+@pytest.mark.parametrize(
+    "prompt", ["", "short", "\x01" * 20_000, "é" * 5_000], ids=["none", "s", "x", "e"]
+)
+def test_other_guidance_result_never_exceeds_its_limit(
+    setup, monkeypatch, count, prompt
+):
+    module = sys.modules["custom_components.github_copilot.other_apis"]
+    apis = [other_api(f"set{index:03}", "N" * 80) for index in range(count)]
+    for api in apis:
+        api.instance.api_prompt = prompt
+    register_apis(setup, monkeypatch, *apis)
+    tools = module.OtherTools(
+        [SimpleNamespace(api=api, instance=api.instance) for api in apis]
+    )
+
+    result = module.other_context_result(
+        setup.backend.hass, {"llm_apis_all": True}, tools, module.OTHER_ADMIN
+    )
+
+    assert len(json.dumps(result).encode()) <= module.OTHER_API_MAX_PROMPT
+    assert result["content"]
+    assert all(
+        item["guidance"] == prompt or item["guidance"].endswith("limit.]")
+        for item in result["content"]
+    )
+    # A set without room is reported, never dropped silently.
+    assert ("notice" in result) is (len(result["content"]) < count)
+
+
+@pytest.mark.parametrize("limit", ["OTHER_API_MAX_INSPECTED", "OTHER_API_MAX_TOOLS"])
+async def test_other_tool_sets_stop_loading_once_a_limit_is_reached(
+    setup, monkeypatch, limit
+):
+    module = sys.modules["custom_components.github_copilot.other_apis"]
+    monkeypatch.setattr(module, limit, 5)
+    first = other_api("a", "A", [mcp_tool(f"a{i}", read_only=True) for i in range(5)])
+    second = other_api("b", "B", [mcp_tool("b", read_only=True)])
+    second.async_get_api_instance = AsyncMock(return_value=second.instance)
+    use_other_apis(setup, monkeypatch, first, second, llm_apis_all=True)
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert other_names(observed) == {f"a{index}" for index in range(5)}
+    second.async_get_api_instance.assert_not_awaited()
+    sent = setup.session.send_and_wait.await_args.args[0]
+    assert "1 selected integration tool set(s) were not fully loaded" in sent
+    assert "were skipped" not in sent
+    await assert_clean(setup)
+
+
+async def test_other_tool_inspection_reads_one_tool_past_the_budget(setup, monkeypatch):
+    module = sys.modules["custom_components.github_copilot.other_apis"]
+    monkeypatch.setattr(module, "OTHER_API_MAX_INSPECTED", 5)
+    read = []
+
+    class Catalog:
+        def __iter__(self):
+            for index in range(1_000):
+                read.append(index)
+                yield mcp_tool(f"tool{index}", read_only=True)
+
+    api = other_api()
+    api.instance.tools = Catalog()
+    use_other_apis(setup, monkeypatch, api, llm_apis=["mqtt"])
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    assert other_names(observed) == {f"tool{index}" for index in range(5)}
+    assert len(read) == 6
+    sent = setup.session.send_and_wait.await_args.args[0]
+    assert "1 selected integration tool set(s) were not fully loaded" in sent
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("source", ["other", "mcp", "spook"])
+async def test_a_schema_that_raises_skips_only_its_tool(setup, monkeypatch, source):
+    raised = []
+
+    def broken(value):
+        return value
+
+    def serializer(value):
+        if value is broken:
+            raised.append(value)
+            raise RuntimeError("private")
+        return probatio.UNSUPPORTED
+
+    good, bad = (
+        spook_tool(name) if source == "spook" else mcp_tool(name, read_only=True)
+        for name in ("good", "bad")
+    )
+    bad.parameters = vol.Schema({vol.Optional("query"): broken})
+    if source == "other":
+        api = other_api(tools=[bad, good])
+        use_other_apis(setup, monkeypatch, api, llm_apis=["mqtt"])
+    elif source == "mcp":
+        api = mcp_api(tools=[bad, good])
+        register_apis(setup, monkeypatch, api)
+        select_mcp(setup, "mcp-notes")
+    else:
+        api = spook_api([bad, good])
+        enable_spook(setup, monkeypatch, api)
+    set_caller(setup, is_admin=True)
+    api.instance.custom_serializer = serializer
+
+    observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    names = [tool.name for tool in observed]
+    assert raised
+    assert any(name.endswith("_good") for name in names)
+    assert not any(name.endswith("_bad") for name in names)
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize(
+    ("source", "module_name"),
+    [("other", "other_apis"), ("mcp", "mcp_tools"), ("spook", "spook_tools")],
+)
+async def test_a_tool_set_that_never_loads_does_not_block_the_turn(
+    setup, monkeypatch, source, module_name
+):
+    module = sys.modules[f"custom_components.github_copilot.{module_name}"]
+    monkeypatch.setattr(module, "TOOL_SET_LOAD_TIMEOUT_SECONDS", 0.02)
+    if source != "spook":
+        # Two stuck sets use up the total, and the third still loads.
+        monkeypatch.setattr(module, "TOOL_SETS_LOAD_TIMEOUT_SECONDS", 0.03)
+    cancelled = []
+
+    async def never(*args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.append(True)
+
+    tools = [mcp_tool("good", read_only=True)]
+    if source == "other":
+        apis = [other_api(api_id, api_id, tools) for api_id in ("a", "b", "c")]
+        use_other_apis(setup, monkeypatch, *apis, llm_apis_all=True)
+        notice = "2 selected integration tool set(s) are unavailable"
+    elif source == "mcp":
+        apis = [mcp_api(f"mcp-{name}", name, tools) for name in ("a", "b", "c")]
+        register_apis(setup, monkeypatch, *apis)
+        select_mcp(setup, *(api.id for api in apis))
+        notice = "2 selected MCP server(s)"
+    else:
+        apis = [spook_api([spook_tool("good")])]
+        enable_spook(setup, monkeypatch, *apis)
+        notice = "Spook"
+    set_caller(setup, is_admin=True)
+    stuck = apis[:2]
+    for api in stuck:
+        api.async_get_api_instance = never
+
+    async with asyncio.timeout(5):
+        observed, _ = await call_tools(setup, [], lambda: turn(setup))
+
+    good = [tool.name for tool in observed if tool.name.endswith("_good")]
+    assert len(good) == len(apis) - len(stuck)
+    assert len(cancelled) == len(stuck)
+    assert notice in setup.session.send_and_wait.await_args.args[0]
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize("failure", ["stalls", "raises"])
+async def test_a_failed_assist_comparison_keeps_every_tool_loaded(
+    setup, monkeypatch, failure
+):
+    module = sys.modules["custom_components.github_copilot.llm_api"]
+    monkeypatch.setattr(module, "TOOL_SET_LOAD_TIMEOUT_SECONDS", 0.02)
+
+    async def fail(*args):
+        if failure == "raises":
+            raise RuntimeError("private")
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(setup.module.llm, "async_get_api", fail, raising=False)
+    merged = SimpleNamespace(
+        api=SimpleNamespace(
+            llm_apis=[
+                SimpleNamespace(id="assist"),
+                SimpleNamespace(id="homeassistant"),
+            ]
+        ),
+        tools=[mcp_tool("homeassistant__call_action", read_only=False)],
+    )
+
+    async with asyncio.timeout(5):
+        names = await module.async_admin_only_tools(setup.backend.hass, merged, None)
+
+    assert names == set()
+    await assert_clean(setup)
+
+
+async def test_other_tool_access_lost_before_send_blocks_the_turn(setup, monkeypatch):
+    use_other_apis(setup, monkeypatch, other_api(), llm_apis=["mqtt"])
+    admin = SimpleNamespace(is_admin=True, is_active=True)
+    member = SimpleNamespace(is_admin=False, is_active=True)
+    setup.backend.hass.auth.async_get_user = AsyncMock(side_effect=[admin, member])
+
+    with pytest.raises(setup.error, match="Integration tool set access changed"):
+        await turn(setup)
+
+    setup.session.send_and_wait.assert_not_awaited()
+    await assert_clean(setup)
+
+
+@pytest.mark.parametrize(
+    ("admin_count", "remote_count", "admin_deferred", "remote_deferred"),
+    [
+        (3, 3, False, False),
+        (40, 0, True, False),
+        (40, 3, True, False),
+        (10, 10, True, False),
+        (3, 40, False, True),
+        (40, 40, True, True),
+    ],
+)
+def test_admin_tools_are_deferred_without_pushing_out_small_catalogs(
+    setup, admin_count, remote_count, admin_deferred, remote_deferred
+):
+    other_apis = sys.modules["custom_components.github_copilot.other_apis"]
+    api = other_api()
+    bindings = [
+        other_apis._binding(api, api.instance, mcp_tool(f"r{index}", read_only=True))
+        for index in range(remote_count)
+    ]
+    admin = [f"config__t{index}" for index in range(admin_count)]
+    ha_tools = [mcp_tool(name, read_only=True) for name in ["GetLiveContext", *admin]]
+
+    tools = setup.backend._build_tools(
+        SimpleNamespace(tools=ha_tools, custom_serializer=None),
+        AsyncMock(),
+        {},
+        other_tools=bindings,
+        admin_only_tools=set(admin),
+    )
+
+    defer = {tool.name: tool.defer for tool in tools}
+    assert {defer.pop(f"ha__{name}") for name in admin} == {
+        "auto" if admin_deferred else "never"
+    }
+    assert {defer.pop(binding.sdk_name) for binding in bindings} <= {
+        "auto" if remote_deferred else "never"
+    }
+    # Assist's tools and the integration's own tools always load.
+    assert "ha__GetLiveContext" in defer
+    assert set(defer.values()) == {"never"}

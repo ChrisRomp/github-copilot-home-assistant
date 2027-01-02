@@ -1020,6 +1020,7 @@ async def test_real_administrator_tools_read_logs_and_call_actions(
         ADMIN_REQUIRED,
         ASSIST_API,
         api_includes,
+        async_admin_only_tools,
     )
 
     hass = HomeAssistant(str(tmp_path))
@@ -1222,6 +1223,14 @@ async def test_real_administrator_tools_read_logs_and_call_actions(
             [llm.LLM_API_ASSIST, llm.LLM_API_HOME_ASSISTANT],
             user_input.as_llm_context(DOMAIN),
         )
+        # Only tools that Assist does not provide may be loaded on demand.
+        admin_only = await async_admin_only_tools(
+            hass, prepared_api, user_input.as_llm_context(DOMAIN)
+        )
+        merged = {tool.name for tool in prepared_api.tools}
+        assert {"homeassistant__call_action", "example__admin_write"} <= admin_only
+        assert "example__assist_write" in merged - admin_only
+        assert admin_only < merged
         assert prepared_api.api.requires_admin
         assert api_includes(prepared_api, ASSIST_API)
         assert api_includes(prepared_api, llm.LLM_API_HOME_ASSISTANT)
@@ -1556,5 +1565,75 @@ async def test_real_flows_use_multiline_additional_instructions(tmp_path):
         assert created["options"][CONF_PROMPT] == submitted
         assert updated["type"] == "create_entry"
         assert updated["data"][CONF_PROMPT] == submitted
+    finally:
+        await hass.async_stop()
+
+
+async def test_real_registry_apis_are_offered_by_their_own_admin_rule(tmp_path):
+    from homeassistant.core import Context, HomeAssistant
+    from homeassistant.exceptions import HomeAssistantError
+    from homeassistant.helpers import llm
+
+    from custom_components.github_copilot.other_apis import (
+        async_call_other_tool,
+        async_other_caller_status,
+        async_other_tools,
+        registered_other_apis,
+    )
+
+    class EchoTool(llm.Tool):
+        name = "echo"
+        description = "Repeat the text."
+        parameters = vol.Schema({vol.Required("text"): str})
+
+        async def async_call(self, hass, tool_input, llm_context):
+            return llm.ToolResult(data={"text": tool_input.tool_args["text"]})
+
+    class ExampleAPI(llm.API):
+        async def async_get_api_instance(self, llm_context):
+            return llm.APIInstance(
+                api=self,
+                api_prompt="Example guidance",
+                llm_context=llm_context,
+                tools=[EchoTool()],
+            )
+
+    hass = HomeAssistant(str(tmp_path))
+    user = SimpleNamespace(is_admin=False, is_active=True)
+    hass.auth = SimpleNamespace(async_get_user=AsyncMock(return_value=user))
+    try:
+        opened = ExampleAPI(hass=hass, id="open", name="Open")
+        restricted = ExampleAPI(
+            hass=hass, id="restricted", name="Restricted", requires_admin=True
+        )
+        llm.async_register_api(hass, opened)
+        unregister = llm.async_register_api(hass, restricted)
+        assert {"open", "restricted"} <= registered_other_apis(hass).keys()
+
+        options = {"llm_apis": ["open", "restricted"]}
+        context = llm.LLMContext(
+            platform="github_copilot",
+            context=Context(user_id="user"),
+            language="en",
+            assistant="conversation",
+            device_id=None,
+        )
+
+        async def access():
+            return await async_other_caller_status(hass, options, context)
+
+        tools = await async_other_tools(hass, options, context, await access())
+        assert [binding.api.id for binding in tools.bindings] == ["open"]
+
+        user.is_admin = True
+        tools = await async_other_tools(hass, options, context, await access())
+        assert [b.api.id for b in tools.bindings] == ["open", "restricted"]
+        assert tools.bindings[1].parameters["required"] == ["text"]
+        call = (hass, lambda: options, tools.bindings[1], {"text": "hi"}, "id", access)
+        assert await async_call_other_tool(*call) == {"text": "hi"}
+
+        unregister()
+        with pytest.raises(HomeAssistantError, match="unavailable"):
+            await async_call_other_tool(*call)
     finally:
         await hass.async_stop()

@@ -19,6 +19,9 @@ jobs:
         homeassistant: ["2026.12.0", "2026.12.2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tests run third-party code, including the newest Spook release.
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
@@ -41,19 +44,12 @@ jobs:
           ]
           assert sdk == manifest["requirements"], "SDK pins differ"
           PY
-      - name: Fetch Spook for its contract tests
-        env:
-          # Update this commit to check the integration against a newer Spook.
-          SPOOK_COMMIT: b4721892956c32dda4312dc496a79caa27288a0d
-        run: |
-          git init --quiet "$RUNNER_TEMP/spook"
-          git -C "$RUNNER_TEMP/spook" fetch --quiet --depth 1 \
-            https://github.com/frenck/spook.git "$SPOOK_COMMIT"
-          git -C "$RUNNER_TEMP/spook" checkout --quiet FETCH_HEAD
-          echo "HA_COPILOT_SPOOK_SRC=$RUNNER_TEMP/spook" >> "$GITHUB_ENV"
       - uses: ./.github/actions/ha-tests
         with:
           homeassistant: ${{ matrix.homeassistant }}
+          # Spook 6.0.0 is the first release with an AI API of its own. Releases
+          # before 6.2.2 do not load on Home Assistant 2027.1.
+          spook-oldest: v6.0.0
   hassfest:
     runs-on: ubuntu-latest
     steps:

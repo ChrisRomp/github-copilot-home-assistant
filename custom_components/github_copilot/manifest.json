@@ -5,6 +5,7 @@
   "categories": ["ai_voice.ai_models"],
   "codeowners": ["@ChrisRomp"],
   "config_flow": true,
+  "connectivity": ["cloud"],
   "dependencies": ["ai_task", "conversation"],
   "documentation": "https://github.com/ChrisRomp/github-copilot-home-assistant",
   "iot_class": "cloud_polling",
