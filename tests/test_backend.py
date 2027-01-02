@@ -18,6 +18,7 @@ from copilot.session import SYSTEM_MESSAGE_SECTIONS, CopilotSession
 from copilot.session_events import (
     AssistantMessageData,
     AssistantMessageDeltaData,
+    AssistantUsageData,
     SessionErrorData,
 )
 from copilot.tools import ToolInvocation
@@ -441,6 +442,37 @@ def task_request(setup, **kwargs):
         context=SimpleNamespace(context=SimpleNamespace(user_id="user")),
         **kwargs,
     )
+
+
+async def test_one_usage_listener_per_session_includes_subagents_and_tasks(setup):
+    seen = []
+    listeners = []
+
+    def subscribe(handler):
+        listeners.append(handler)
+        return lambda: listeners.remove(handler)
+
+    async def send(*args, **kwargs):
+        for agent in (None, "child"):
+            event = SimpleNamespace(
+                agent_id=agent, data=AssistantUsageData(model="m", input_tokens=2)
+            )
+            for handler in listeners:
+                handler(event)
+        return setup.session.send_and_wait.return_value
+
+    setup.backend._usage_handler = lambda event: seen.append(event.agent_id)
+    setup.session.on.side_effect = subscribe
+    setup.session.send_and_wait.side_effect = send
+    await turn(setup)
+    await turn(setup)
+    assert seen == [None, "child"] * 2
+    listeners.clear()  # The disposable AI Task has its own SDK session.
+    await setup.backend.async_generate_data(
+        "task-agent", task_request(setup), ChatLog()
+    )
+    assert seen == [None, "child"] * 3
+    await assert_clean(setup)
 
 
 async def test_tasks_are_one_shot_with_independent_model_and_prompt(setup):

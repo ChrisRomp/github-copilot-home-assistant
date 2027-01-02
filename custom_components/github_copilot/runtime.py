@@ -43,6 +43,7 @@ from .memory import MemoryManager
 from .models import model_billing
 from .provisioning import async_runtime_path
 from .session_cleanup import SessionCleanup
+from .usage import UsageMonitor
 
 if TYPE_CHECKING:
     from copilot.client import GitHubTokenProviderArgs, GitHubTokenProviderResult
@@ -87,6 +88,7 @@ class CopilotRuntime:
         self.backend: Any | None = None
         self.base_directory = Path(hass.config.path(".storage", DOMAIN, entry.entry_id))
         self.is_started = False
+        self.usage = UsageMonitor(self)
         self._models: list[Any] | None = None
         self.image_models: list[Any] | None = None
         self.decision_models: list[Any] | None = None
@@ -174,6 +176,7 @@ class CopilotRuntime:
             auto_metadata_getter=lambda: self.auto_metadata,
             force_stop=lambda: self._async_force_stop_client(client),
             on_runtime_failure=on_runtime_failure,
+            usage_handler=self.usage.on_event,
             memory=self.memory,
         )
         self.backend = backend
@@ -207,6 +210,7 @@ class CopilotRuntime:
                 )
 
     async def _async_quiesce_maintenance(self) -> None:
+        await self.usage.async_stop()
         if self._session_cleanup is not None:
             self._session_cleanup.stop()
         if self._maintenance_task is not None:

@@ -58,7 +58,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await runtime.async_start()
         await hass.config_entries.async_forward_entry_setups(
-            entry, [Platform.CONVERSATION, Platform.AI_TASK]
+            entry, [Platform.CONVERSATION, Platform.AI_TASK, Platform.SENSOR]
         )
         entry.async_on_unload(
             hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, async_stop_runtime)
@@ -89,7 +89,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     from homeassistant.const import Platform
 
     if not await hass.config_entries.async_unload_platforms(
-        entry, [Platform.CONVERSATION, Platform.AI_TASK]
+        entry, [Platform.CONVERSATION, Platform.AI_TASK, Platform.SENSOR]
     ):
         return False
 

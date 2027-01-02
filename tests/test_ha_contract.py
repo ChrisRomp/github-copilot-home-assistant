@@ -1637,3 +1637,117 @@ async def test_real_registry_apis_are_offered_by_their_own_admin_rule(tmp_path):
             await async_call_other_tool(*call)
     finally:
         await hass.async_stop()
+
+
+async def test_real_usage_sensors_restore_and_dispatch(tmp_path, monkeypatch):
+    from decimal import Decimal
+
+    from copilot.rpc import DecisionUsage
+    from copilot.session_events import (
+        AiCreditsStatus,
+        AssistantUsageCopilotUsage,
+        AssistantUsageData,
+    )
+    from homeassistant.components.sensor import RestoreSensor, SensorStateClass
+    from homeassistant.const import EntityCategory
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.dispatcher import async_dispatcher_send
+
+    from custom_components.github_copilot import sensor
+    from custom_components.github_copilot.const import DOMAIN
+    from custom_components.github_copilot.usage import Quota, UsageMonitor
+
+    hass = HomeAssistant(str(tmp_path))
+    entry = SimpleNamespace(entry_id="one")
+    runtime = SimpleNamespace(hass=hass, entry=entry, is_started=True)
+    monitor = runtime.usage = UsageMonitor(runtime)
+    hass.data[DOMAIN] = {entry.entry_id: runtime}
+    monkeypatch.setattr(monitor, "async_start", Mock())
+    saved = {}
+
+    async def add_sensors():
+        entities = []
+        await sensor.async_setup_entry(hass, entry, entities.extend)
+        for entity in entities:
+            entity.hass = hass
+            entity.platform_data = SimpleNamespace(
+                domain="sensor",
+                platform_name=DOMAIN,
+                default_language_platform_translations={},
+            )
+            entity.async_write_ha_state = Mock()
+            if isinstance(entity, RestoreSensor):
+                entity.async_get_last_extra_data = AsyncMock(
+                    return_value=saved.get(entity.unique_id)
+                )
+            await entity.async_added_to_hass()
+            assert entity.entity_registry_enabled_default
+            assert entity.entity_category == EntityCategory.DIAGNOSTIC
+            assert not entity.should_poll
+        return {entity.translation_key: entity for entity in entities}
+
+    try:
+        sensors = await add_sensors()
+        assert len(sensors) == 6
+        for key in ("input_tokens", "output_tokens", "ai_credits"):
+            assert sensors[key].state_class == SensorStateClass.TOTAL_INCREASING
+            assert sensors[key].native_value is None
+        credits = sensors["ai_credits"]
+        monitor.async_record(DecisionUsage(input_tokens=5, output_tokens=3))
+        assert credits.native_value is None
+        assert credits.extra_state_attributes["last_call_status"] == "unavailable"
+        call = AssistantUsageData(
+            model="private",
+            input_tokens=10,
+            output_tokens=4,
+            copilot_usage=AssistantUsageCopilotUsage(1_234_567_891),
+            ai_credits_status=AiCreditsStatus.PARTIAL,
+        )
+        monitor.on_event(SimpleNamespace(data=call, agent_id="child"))
+        await asyncio.sleep(0)
+        assert credits.native_value == Decimal("1.234567891")
+        assert credits.extra_state_attributes["last_call_status"] == "partial"
+        assert sensors["input_tokens"].native_value == 15
+        assert sensors["output_tokens"].native_value == 7
+        monitor.async_record(AssistantUsageData(model="private"))
+        assert credits.native_value == Decimal("1.234567891")
+        assert credits.extra_state_attributes["last_call_status"] == "unavailable"
+        for entity in sensors.values():
+            if isinstance(entity, RestoreSensor):
+                saved[entity.unique_id] = entity.extra_restore_state_data
+        # A new HA instance has no old dispatcher subscribers.
+        await hass.async_stop()
+        hass = HomeAssistant(str(tmp_path))
+        runtime.hass = hass
+        hass.data[DOMAIN] = {entry.entry_id: runtime}
+        sensors = await add_sensors()
+        monitor.async_record(call)
+        assert sensors["ai_credits"].native_value == Decimal("2.469135782")
+        assert sensors["input_tokens"].native_value == 25
+        assert sensors["output_tokens"].native_value == 11
+        used, remaining = sensors["quota_used"], sensors["quota_remaining"]
+        assert not used.available
+        assert used.state_class is None
+        assert remaining.unit_of_measurement == "%"
+        assert remaining.state_class == SensorStateClass.MEASUREMENT
+        for unit in ("requests", None, "AI credits"):
+            monitor.quota = Quota(75, 25, None, unit, False)
+            async_dispatcher_send(hass, monitor.quota_signal)
+            assert used.unit_of_measurement == unit
+            assert used.native_value == 75 and remaining.native_value == 25
+        monitor.quota = Quota(1711, None, None, "AI credits", True)
+        async_dispatcher_send(hass, monitor.quota_signal)
+        assert used.native_value == 1711 and remaining.native_value is None
+        assert remaining.extra_state_attributes == {"unlimited": True}
+        monitor.quota = None
+        async_dispatcher_send(hass, monitor.quota_signal)
+        assert not used.available and not remaining.available
+        assert used.native_value is None and not used.extra_state_attributes
+        # Only the account sensors keep the quota worker alive.
+        release = AsyncMock()
+        monkeypatch.setattr(monitor, "async_release", release)
+        for entity in sensors.values():
+            await entity.async_will_remove_from_hass()
+        assert release.await_count == 3
+    finally:
+        await hass.async_stop()

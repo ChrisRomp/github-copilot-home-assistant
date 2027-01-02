@@ -37,6 +37,52 @@ below 2026.11 after enabling it, the agent continues without administrator tools
 and reports the restriction; disable the option or upgrade HA to remove the
 warning.
 
+## Usage and quota
+
+Open **Settings > Devices & services > GitHub Copilot** and select the entry's
+entities. All six diagnostic sensors are enabled by default. Add the ones you
+want to a dashboard or use a **Numeric state** trigger on **Account allowance
+remaining** below `10` for a low-allowance alert. Do not convert an unknown or
+unavailable state to zero.
+
+### This Home Assistant entry
+
+**Input tokens**, **Output tokens** and **Reported AI credits** are running
+counters, not monthly balances. They start unknown, restore after a restart and
+count only usage reported while enabled. Use the change in a counter to track a
+day or month. They include conversation and AI Task calls, including sub-agents,
+when the SDK sends usage. Decisions can report tokens but not credit amounts.
+Image generation and failed or interrupted calls may not report usage.
+
+The credit counter is a **reported subtotal**, not an invoice. An explicit zero
+counts. If an amount is missing, the counter stays unknown or keeps the previous
+subtotal. Its `last_call_status` attribute describes the latest usage report:
+`reported`, `partial` (only the reported portion was added) or `unavailable`.
+A credit is not necessarily an extra charge against your payment method.
+
+### Whole account
+
+**Account usage**, **Account allowance remaining** (%) and **Account quota
+reset** are snapshots for this entry's GitHub account, including use outside
+Home Assistant. Business and Enterprise credits may be pooled. Do not add the
+account readings from entries using the same account.
+
+- Account usage can be in AI credits, legacy requests or tokens. It has no unit
+  until Copilot identifies one for this quota and a fresh snapshot arrives.
+  This can require a conversation after startup or renewal. It has no long-term
+  statistics because its unit can change. Check the unit before using a numeric
+  threshold on this sensor.
+- Unlimited plans show usage if reported, `unlimited: true` on usage and
+  remaining, and **unknown** remaining. Plans without an included allowance
+  also have no meaningful percentage. Zero percent on a limited plan means the
+  included allowance is exhausted, not necessarily that further use is blocked.
+- The reset sensor uses the reported time, or midnight UTC for a date-only
+  reset. Partial data can leave individual readings unknown. The integration
+  polls at startup and every 15 minutes if any account sensor is enabled.
+  A missing quota or failed read makes these sensors unavailable without
+  blocking chat. GitHub's billing page is authoritative; in particular, the
+  SDK's usage count on credit-based plans has not been independently verified.
+
 ## Voice satellite history
 
 **Assist satellites allowed to read history** grants selected satellite endpoints

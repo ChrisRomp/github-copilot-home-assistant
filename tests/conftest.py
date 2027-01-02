@@ -116,7 +116,9 @@ def ha_boundary(monkeypatch):
             "CONF_LLM_HASS_API": "llm_hass_api",
             "CONF_PROMPT": "prompt",
             "MATCH_ALL": "*",
-            "Platform": SimpleNamespace(CONVERSATION="conversation", AI_TASK="ai_task"),
+            "Platform": SimpleNamespace(
+                CONVERSATION="conversation", AI_TASK="ai_task", SENSOR="sensor"
+            ),
         },
         "homeassistant.helpers": {},
         "homeassistant.helpers.start": {"async_at_started": at_started},

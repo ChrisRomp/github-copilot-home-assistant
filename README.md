@@ -11,6 +11,10 @@ analysis, native image generation, and structured Decisions evaluations
 (`ai_task.evaluate`) when available to your account. See
 [AI Tasks](docs/usage.md#ai-tasks).
 
+[Usage and quota sensors](docs/usage.md#usage-and-quota) show the tokens and AI
+credits reported for Home Assistant calls, plus the account's usage, remaining
+allowance and reset time. You can use them in dashboards and automations.
+
 [![Open in Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=ChrisRomp&repository=github-copilot-home-assistant&category=integration)
 
 **[Get started: setup guide with screenshots](docs/setup.md)**
