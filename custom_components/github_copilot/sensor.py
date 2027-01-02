@@ -125,6 +125,10 @@ class _QuotaSensor(_CopilotSensor):
         self._monitor.async_start()
         self._read_quota()
 
+    async def async_will_remove_from_hass(self) -> None:
+        await self._monitor.async_release()
+        await super().async_will_remove_from_hass()
+
     @callback
     def _update_quota(self) -> None:
         self._read_quota()

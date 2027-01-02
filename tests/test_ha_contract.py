@@ -1743,5 +1743,11 @@ async def test_real_usage_sensors_restore_and_dispatch(tmp_path, monkeypatch):
         async_dispatcher_send(hass, monitor.quota_signal)
         assert not used.available and not remaining.available
         assert used.native_value is None and not used.extra_state_attributes
+        # Only the account sensors keep the quota worker alive.
+        release = AsyncMock()
+        monkeypatch.setattr(monitor, "async_release", release)
+        for entity in sensors.values():
+            await entity.async_will_remove_from_hass()
+        assert release.await_count == 3
     finally:
         await hass.async_stop()

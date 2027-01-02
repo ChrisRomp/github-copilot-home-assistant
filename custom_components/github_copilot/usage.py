@@ -21,6 +21,7 @@ from copilot.session_events import (
     SessionQuotaObservationData,
 )
 from homeassistant.helpers.dispatcher import async_dispatcher_send
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
 
@@ -172,8 +173,10 @@ class UsageMonitor:
         self.quota_signal = f"{DOMAIN}_quota_{runtime.entry.entry_id}"
         self.quota: Quota | None = None
         self._plan: Plan | None = None
+        self._plan_seen: datetime | None = None
         self._reset: datetime | None = None
         self._worker: asyncio.Task[None] | None = None
+        self._quota_sensors = 0
         self._plan_changed = asyncio.Event()
 
     def on_event(self, event: SessionEvent) -> None:
@@ -197,7 +200,11 @@ class UsageMonitor:
             async_dispatcher_send(self._runtime.hass, self.usage_signal, usage)
 
     def _set_plan(self, plan: Plan) -> None:
-        if self._plan == plan or not self._runtime.is_started:
+        if not self._runtime.is_started:
+            return
+        # An unchanged plan is still news: it may be the new period's first report.
+        self._plan_seen = dt_util.utcnow()
+        if self._plan == plan:
             return
         self._plan = plan
         # Never relabel a previous reading with the new plan's unit. Read again.
@@ -213,21 +220,34 @@ class UsageMonitor:
         async_dispatcher_send(self._runtime.hass, self.quota_signal)
 
     def async_start(self) -> None:
-        """Start on first enabled quota sensor, without blocking setup."""
+        """Add one quota sensor. The first starts the worker without blocking."""
+        self._quota_sensors += 1
         if self._worker is None:
             runtime = self._runtime
             self._worker = runtime.entry.async_create_background_task(
                 runtime.hass, self._poll(), f"{DOMAIN} account quota"
             )
 
+    async def async_release(self) -> None:
+        """Remove one quota sensor. Without any, nothing may poll the account."""
+        self._quota_sensors -= 1
+        if self._quota_sensors == 0:
+            self.quota = None
+            await self._async_stop_worker()
+
+    async def _async_stop_worker(self) -> None:
+        # Clear it first: a sensor added during the drain needs its own worker.
+        worker, self._worker = self._worker, None
+        if worker is not None:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+
     async def async_stop(self) -> None:
         """Called inside the runtime's shielded maintenance drain."""
-        if self._worker is not None:
-            self._worker.cancel()
-            await asyncio.gather(self._worker, return_exceptions=True)
-            self._worker = None
+        await self._async_stop_worker()
         self.quota = None
         self._plan = None
+        self._plan_seen = None
         self._reset = None
 
     async def _poll(self) -> None:
@@ -252,8 +272,13 @@ class UsageMonitor:
                 quota = Quota.from_snapshot(snapshot, plan)
                 # A new billing period may have a different unit or entitlement.
                 # A missing date or a shifted time of day is not a renewal.
+                # A plan reported since the old period ended is already current.
                 if (reset := quota.reset) is not None:
-                    if self._reset and abs(reset - self._reset) >= _RENEWAL_SHIFT:
+                    if (
+                        self._reset
+                        and abs(reset - self._reset) >= _RENEWAL_SHIFT
+                        and (self._plan_seen is None or self._plan_seen < self._reset)
+                    ):
                         self._plan = None
                         quota = Quota.from_snapshot(snapshot, None)
                     self._reset = reset

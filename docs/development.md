@@ -729,16 +729,18 @@ The pinned SDK's `copilot/_generated/rpc.py` documents the scale on
 Use `copilot_usage.total_nano_aiu` with `ai_credits_status`, never `cost`,
 model prices or a missing-value default. Recheck this contract on SDK upgrades.
 
-The first enabled quota sensor starts a single entry background worker. Each
-read has a 15-second budget including credential acquisition. Pass the entry's
-access token explicitly to `account.get_quota`; only `premium_interactions`
+The first enabled quota sensor starts a single entry background worker, and
+removing the last one stops it: HA does not reload an entry when an entity is
+disabled. Each read has a 15-second budget including credential acquisition.
+Pass the entry's access token explicitly to `account.get_quota`; only `premium_interactions`
 provides the displayed `used_requests`, `remaining_percentage` and `reset_date`.
 `is_unlimited_entitlement` takes precedence over the entitlement count. Only a
 matching Copilot `session.quota_observation` supplies an explicit unit or an
 additional unlimited indication. Admission balances are not post-call usage.
 A changed unit or unlimited indication triggers one new read instead of
-relabeling the old one. Discard unit hints when the reset moves by a day or
-more; a missing reset is not a renewal. No quota read can create a Repair,
+relabeling the old one. When the reset moves by a day or more, discard unit
+hints last reported before the old reset; later ones already describe the new
+period. A missing reset is not a renewal. No quota read can create a Repair,
 retry a turn or initiate reauth. The runtime drains the worker before SDK stop.
 
 For a live check, compare **Account usage** and its unit with GitHub's billing

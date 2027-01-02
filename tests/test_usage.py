@@ -156,10 +156,16 @@ def test_malformed_quota_fields(snapshot, bad):
 
 
 @pytest.fixture
-async def monitor(snapshot, monkeypatch):
+def clock():
+    return Mock(return_value=datetime(2027, 1, 15, tzinfo=UTC))
+
+
+@pytest.fixture
+async def monitor(snapshot, clock, monkeypatch):
     from custom_components.github_copilot import usage
 
     monkeypatch.setattr(usage, "async_dispatcher_send", Mock())
+    monkeypatch.setattr(usage, "dt_util", SimpleNamespace(utcnow=clock))
     account = SimpleNamespace(
         get_quota=AsyncMock(
             return_value=AccountGetQuotaResult({"premium_interactions": snapshot})
@@ -209,6 +215,62 @@ async def test_quota_renewal_and_plan_change(monitor, snapshot):
     await tracker.async_refresh()
     assert tracker.quota.unit == "AI credits" and tracker.quota.used == 7
     assert old.unit == "requests" and old.used == 75
+
+
+@pytest.mark.parametrize(
+    "unit", [ProviderQuotaUnit.REQUESTS, ProviderQuotaUnit.AI_CREDITS]
+)
+async def test_plan_reported_before_the_first_renewed_read_is_kept(
+    monitor, snapshot, clock, unit
+):
+    from custom_components.github_copilot.usage import _UNITS
+
+    tracker, _, _ = monitor
+
+    async def report(reported):
+        data = SessionQuotaObservationData(observation(reported))
+        tracker.on_event(SimpleNamespace(data=data))
+        await asyncio.sleep(0)
+
+    await report(ProviderQuotaUnit.REQUESTS)
+    await tracker.async_refresh()
+    clock.return_value = datetime(2027, 2, 1, 0, 5, tzinfo=UTC)
+    await report(unit)
+    snapshot.reset_date = "2027-03-01"
+    await tracker.async_refresh()
+    assert tracker.quota.unit == _UNITS[unit]
+    # That report belongs to this period only, so the next renewal discards it.
+    snapshot.reset_date = "2027-04-01"
+    await tracker.async_refresh()
+    assert tracker.quota.unit is None
+
+
+async def test_polling_stops_with_the_last_quota_sensor(monitor):
+    tracker, runtime, account = monitor
+    runtime.entry.async_create_background_task = lambda hass, coro, name: (
+        asyncio.create_task(coro)
+    )
+
+    async def first_read():
+        while tracker.quota is None:
+            await asyncio.sleep(0)
+
+    for _ in range(3):
+        tracker.async_start()
+    worker = tracker._worker
+    await asyncio.wait_for(first_read(), 1)
+    await tracker.async_release()
+    await tracker.async_release()
+    assert tracker._worker is worker and not worker.done()
+    await tracker.async_release()
+    assert worker.cancelled()
+    assert tracker._worker is None and tracker.quota is None
+    assert account.get_quota.await_count == 1
+    # Enabling a sensor again reads at once.
+    tracker.async_start()
+    await asyncio.wait_for(first_read(), 1)
+    assert account.get_quota.await_count == 2
+    await tracker.async_stop()
 
 
 async def test_unit_reported_during_or_after_a_read_is_applied_at_once(
